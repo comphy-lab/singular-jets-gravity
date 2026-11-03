@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-GB"
+early_access: false
+
+reviews:
+  profile: "chill"
+  high_level_summary: true
+  path_filters:
+    - "!**/*.md"
+    - "!**/*.pdf"
+    - "!**/*.png"
+    - "!**/*.lock"
+    - "!dist/**"
+    - "!build/**"
+    - "!**/__pycache__/**"
+    - "!**/*.ipynb_checkpoints/**"
+  path_instructions:
+    - path: "**/*.py"
+      instructions: |
+        Follow the repo's AGENTS.md conventions. Prefer stdlib-only unless the
+        project declares dependencies (PEP 723 inline metadata or
+        pyproject.toml). Check error handling on file and subprocess
+        operations.
+  tools:
+    ruff:
+      enabled: true
+    actionlint:
+      enabled: true

@@ -1,0 +1,16 @@
+{
+  "schema": "pyoomph-case-v1",
+  "case_id": "disk_cavity",
+  "geometry": {
+    "kind": "axisymmetric",
+    "coordinates": ["r", "z"],
+    "frame": "laboratory"
+  },
+  "nondimensionalization": {
+    "length": "project-defined reference length",
+    "time": "project-defined reference time"
+  },
+  "physics": {
+    "problem": "disk_cavity"
+  }
+}

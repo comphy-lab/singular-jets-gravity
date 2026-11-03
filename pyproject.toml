@@ -1,0 +1,20 @@
+[project]
+name = "singular-jets-gravity"
+version = "0.1.0"
+description = "Axisymmetric gravity-driven cavity collapse and Worthington jets"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "pyoomph",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+pyoomph = { git = "https://github.com/comphy-lab/pyoomph", rev = "f912ac10cdbb170e58aca3a337f0aa4ed13cf1e0" }
+
+[dependency-groups]
+pyoomph-build = [
+    "nanobind==2.8.0",
+    "scikit-build-core==0.11.6",
+]
