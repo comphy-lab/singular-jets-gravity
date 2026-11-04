@@ -80,5 +80,25 @@ class ValidatorTests(unittest.TestCase):
             self.assertTrue(any("physics.problem" in p for p in problems))
 
 
+class DiskGeometryTests(unittest.TestCase):
+    def _case(self):
+        import json
+        from pathlib import Path as _P
+        return json.loads((_P(__file__).resolve().parents[1] / "simulationCases" / "disk_cavity.json").read_text())
+
+    def test_default_case_is_valid(self):
+        from gravity_collapse.cases import case_problems
+        self.assertEqual(case_problems(self._case()), [])
+
+    def test_planar_geometry_and_other_frames_are_refused(self):
+        from gravity_collapse.cases import case_problems
+        planar = self._case()
+        planar["geometry"].update(kind="planar", coordinates=["x", "y"])
+        self.assertTrue(any("axisymmetric" in p for p in case_problems(planar)))
+        moving = self._case()
+        moving["geometry"]["frame"] = "co-moving"
+        self.assertTrue(any("laboratory" in p for p in case_problems(moving)))
+
+
 if __name__ == "__main__":
     unittest.main()

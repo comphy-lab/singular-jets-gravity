@@ -3,14 +3,27 @@
   "case_id": "disk_cavity",
   "geometry": {
     "kind": "axisymmetric",
-    "coordinates": ["r", "z"],
+    "coordinates": [
+      "r",
+      "z"
+    ],
     "frame": "laboratory"
   },
   "nondimensionalization": {
-    "length": "project-defined reference length",
-    "time": "project-defined reference time"
+    "length": "disk radius R0",
+    "velocity": "disk speed V0",
+    "time": "R0/V0",
+    "pressure": "rho V0^2"
   },
   "physics": {
-    "problem": "disk_cavity"
+    "problem": "disk_cavity",
+    "froude": 5.1,
+    "weber": 274.7,
+    "reynolds": 20000,
+    "disk_radius": 1.0,
+    "disk_slip": "free-slip",
+    "disk_ramp_time": 0.01,
+    "container_radius": 12.0,
+    "container_depth": 20.0
   }
 }

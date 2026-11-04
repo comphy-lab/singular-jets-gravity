@@ -41,8 +41,47 @@ def physics_problems(physics: dict) -> list[str]:
     at the first.
     """
     problems = []
-    if not isinstance(physics.get("problem"), str) or not physics["problem"].strip():
-        problems.append("physics.problem must be a non-empty string")
+    if physics.get("problem") != "disk_cavity":
+        problems.append("physics.problem must be 'disk_cavity'")
+    return problems + _disk_physics_problems(physics)
+
+
+def disk_geometry_problems(geometry: Any) -> list[str]:
+    """The disk-cavity solver supports only the axisymmetric laboratory-frame geometry."""
+    if not isinstance(geometry, dict):
+        return []
+    problems = []
+    if geometry.get("kind") != "axisymmetric" or geometry.get("coordinates") != ["r", "z"]:
+        problems.append("disk_cavity requires geometry.kind 'axisymmetric' with coordinates ['r', 'z']")
+    if geometry.get("frame") != "laboratory":
+        problems.append("disk_cavity requires geometry.frame 'laboratory'")
+    return problems
+
+
+def _disk_physics_problems(physics: dict) -> list[str]:
+    problems = []
+    if not _positive(physics.get("froude")):
+        problems.append("physics.froude must be a positive number")
+    if physics.get("weber") is not None and not _positive(physics.get("weber")):
+        problems.append("physics.weber must be a positive number or null (no surface tension)")
+    if not _positive(physics.get("reynolds")):
+        problems.append("physics.reynolds must be a positive number")
+    if physics.get("disk_radius", 1.0) != 1.0:
+        problems.append("physics.disk_radius must be 1 (lengths are scaled by it)")
+    if physics.get("disk_slip", "free-slip") not in ("free-slip", "no-slip"):
+        problems.append("physics.disk_slip must be 'free-slip' or 'no-slip'")
+    if physics.get("edge_velocity", "solid") not in ("solid", "free"):
+        problems.append("physics.edge_velocity must be 'solid' or 'free'")
+    if physics.get("disk_slip", "free-slip") == "no-slip" and physics.get("edge_velocity", "solid") != "solid":
+        problems.append("physics.edge_velocity must be 'solid' for a no-slip disk")
+    if not _positive(physics.get("disk_ramp_time", 0.01)):
+        problems.append("physics.disk_ramp_time must be a positive number")
+    rc = physics.get("container_radius", 12.0)
+    if not _positive(rc) or rc <= 2.0:
+        problems.append("physics.container_radius must exceed 2")
+    depth = physics.get("container_depth", 20.0)
+    if not _positive(depth) or depth <= 2.0:
+        problems.append("physics.container_depth must exceed 2")
     return problems
 
 
@@ -75,6 +114,7 @@ def case_problems(case: Any) -> list[str]:
         problems.append("physics must be a non-empty object")
     else:
         problems.extend(physics_problems(physics))
+    problems.extend(disk_geometry_problems(geometry))
     return problems
 
 

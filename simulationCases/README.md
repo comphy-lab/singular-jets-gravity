@@ -1,9 +1,7 @@
 # disk_cavity
 
-[`run_disk_cavity.py`](run_disk_cavity.py) checks the case envelope, options and
-output folder. A normal invocation requires the pinned pyoomph installation,
-writes `run-manifest.json` and a start event, then raises `NotImplementedError`.
-The solve step is not implemented and produces no solver output.
+[`run_disk_cavity.py`](run_disk_cavity.py) runs one case: a disk pulled through a free surface,
+the collapse of its cavity and, after the cut at pinch-off, the jets.
 [`disk_cavity.json`](disk_cavity.json) is the default case.
 
 ```bash
@@ -11,18 +9,30 @@ python simulationCases/run_disk_cavity.py simulationCases/disk_cavity.json --out
 python simulationCases/run_disk_cavity.py simulationCases/disk_cavity.json --out <new folder> --check
 ```
 
-**Case envelope** (`pyoomph-case-v1`). Physical fields and scales remain to be
-specified. Numerical options are recorded but do not yet govern a calculation.
+**Case** (`pyoomph-case-v1`), in inertial units (lengths `R0`, velocities `V0`, time `R0/V0`,
+pressure `rho V0^2`):
 
 | Field | Meaning |
 |---|---|
 | `schema` | `pyoomph-case-v1` |
 | `case_id` | identifier of the case: letters, digits, `.`, `_` or `-` |
-| `geometry.kind`, `.coordinates` | `planar` with `["x", "y"]` or `axisymmetric` with `["r", "z"]` |
-| `geometry.frame` | `laboratory`, `lagrangian` or `co-moving` |
+| `geometry.kind`, `.coordinates` | `axisymmetric` with `["r", "z"]` |
+| `geometry.frame` | `laboratory` |
 | `nondimensionalization` | the scale of each dimensional quantity |
-| `physics.problem` | descriptive problem identifier; no model is implemented |
+| `physics.problem` | `disk_cavity` |
+| `physics.froude` | `Fr = V0^2/(g R0)` |
+| `physics.weber` | `We = rho V0^2 R0/gamma`, or `null` for no surface tension |
+| `physics.reynolds` | `Re = V0 R0/nu` |
+| `physics.disk_radius` | `1` (lengths are scaled by it) |
+| `physics.disk_slip` | `free-slip` or `no-slip` on the lower face of the disk |
+| `physics.edge_velocity` | `solid`: the pinned contact point moves with the disk; `free`: its radial velocity is free (free-slip disk only) |
+| `physics.disk_ramp_time` | time scale `t_r` of the start, `V(t) = 1 - exp(-t/t_r)` |
+| `physics.container_radius`, `.container_depth` | container size below the undisturbed surface |
 
-The runner refuses an invalid case or option, and an output folder that already holds
-anything, before it writes. For a restart (`--restart-from <state>`), the runner checks
-the state lineage and case; continuation of that state is unimplemented.
+The options set every numerical parameter and the stop criterion: mesh sizes
+(`--h-interface`, `--h-edge`, `--h-max`, `--grading`), resolution of the collapse
+(`--elements-per-scale`, `--h-floor`, `--focus-start`), step limits (`--courant`,
+`--edge-courant`, `--scale-rate`, `--dt-max`), the cut radius (`--r-cut`, `0` stops before
+pinch-off instead), output cadence and stop times. The runner refuses an invalid case or option,
+and an output folder that already holds anything, before it writes. A restart
+(`--restart-from <state>`) continues a state of the same case into its own new folder.

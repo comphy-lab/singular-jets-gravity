@@ -1,8 +1,8 @@
-"""disk_cavity: validate a case and record provenance; the solve step is not implemented.
+"""disk_cavity: a disk pulled through a free surface, its cavity, pinch-off and jets.
 
-The case file supplies the physics; the options supply every numerical parameter and the
-stop criterion, and the run manifest records both. The default case is
-``simulationCases/disk_cavity.json``.
+The case file supplies the physics (:mod:`gravity_collapse.parameters`); the options supply every
+numerical parameter and the stop criterion, and the run manifest records both. The default case
+is ``simulationCases/disk_cavity.json``.
 
     python simulationCases/run_disk_cavity.py simulationCases/disk_cavity.json --out <folder> [options]
 
@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,10 +33,10 @@ from gravity_collapse.provenance import (  # noqa: E402
     MANIFEST, component_commit, create_run_manifest, pyoomph_revision, require_pinned_revision)
 
 RUNNER_SCHEMA = "pyoomph-runner-manifest-v1"
-# Envelope identity only; define the physical input inventory when implementing solve().
-# Numerical options are recorded through argv and do not yet govern a calculation.
-CASE_FIELDS_USED = ["schema", "case_id"]
-UNITS = "nondimensional, with the scales declared in the case's nondimensionalization"
+CASE_FIELDS_USED = ["schema", "case_id", "physics.froude", "physics.weber", "physics.reynolds",
+                    "physics.disk_radius", "physics.disk_slip", "physics.disk_ramp_time",
+                    "physics.container_radius", "physics.container_depth", "physics.edge_velocity"]
+UNITS = "inertial: lengths R0 (disk radius), velocities V0 (disk speed), time R0/V0, pressure rho V0^2"
 STOP_STATUSES = ("reached_stop",)
 
 
@@ -59,9 +60,30 @@ def build_parser() -> argparse.ArgumentParser:
                         help="new or empty output folder; never one that already holds a run")
     parser.add_argument("--restart-from", type=Path, default=None,
                         help="state written by an earlier run of the same case; continues into --out")
-    parser.add_argument("--t-end", type=float, default=1.0, help="stop time")
-    parser.add_argument("--max-steps", type=int, default=100000, help="refuse to take more steps")
+    parser.add_argument("--t-end", type=float, default=8.0, help="stop time")
+    parser.add_argument("--t-post-end", type=float, default=0.12,
+                        help="stop this long after the cut")
+    parser.add_argument("--max-steps", type=int, default=200000, help="refuse to take more steps")
     parser.add_argument("--max-wall-s", type=float, default=None, help="stop after this wall time")
+    parser.add_argument("--r-cut", type=float, default=2e-3,
+                        help="cut radius of the neck; 0 stops at the pinch-off approach instead")
+    parser.add_argument("--h-interface", type=float, default=0.025)
+    parser.add_argument("--h-edge", type=float, default=0.004)
+    parser.add_argument("--h-max", type=float, default=0.8)
+    parser.add_argument("--grading", type=float, default=0.25)
+    parser.add_argument("--elements-per-scale", type=float, default=12.0)
+    parser.add_argument("--h-floor", type=float, default=2e-5)
+    parser.add_argument("--focus-start", type=float, default=0.25)
+    parser.add_argument("--courant", type=float, default=0.4)
+    parser.add_argument("--dt-max", type=float, default=0.01)
+    parser.add_argument("--scale-rate", type=float, default=0.04)
+    parser.add_argument("--edge-courant", type=float, default=0.5,
+                        help="disk displacement per step in edge element sizes")
+    parser.add_argument("--snapshot-dt", type=float, default=0.05)
+    parser.add_argument("--snapshot-dt-post", type=float, default=0.002)
+    parser.add_argument("--no-field-snapshots", action="store_true")
+    parser.add_argument("--no-extrapolate", action="store_true",
+                        help="start each Newton solve from the previous step instead of extrapolating")
     parser.add_argument("--check", action="store_true",
                         help="validate the case, options and output folder, then exit without output")
     return parser
@@ -74,6 +96,16 @@ def option_problems(args: argparse.Namespace) -> list[str]:
         problems.append("--t-end must be finite and positive")
     if args.max_steps < 1:
         problems.append("--max-steps must be at least 1")
+    for name in ("t_post_end", "h_interface", "h_edge", "h_max", "grading", "elements_per_scale",
+                 "h_floor", "focus_start", "courant", "dt_max", "scale_rate", "edge_courant", "snapshot_dt",
+                 "snapshot_dt_post"):
+        value = getattr(args, name)
+        if not math.isfinite(value) or value <= 0:
+            problems.append(f"--{name.replace('_', '-')} must be finite and positive")
+    if not math.isfinite(args.r_cut) or args.r_cut < 0:
+        problems.append("--r-cut must be finite and non-negative")
+    elif args.r_cut >= args.focus_start:
+        problems.append("--r-cut must be below --focus-start")
     if args.max_wall_s is not None and (not math.isfinite(args.max_wall_s) or args.max_wall_s <= 0):
         problems.append("--max-wall-s must be finite and positive")
     return problems
@@ -120,10 +152,49 @@ def check_restart(state: Path, out: Path, case_sha256: str) -> dict:
 def solve(args: argparse.Namespace, case: dict, restart: dict | None) -> dict:
     """Build the pyoomph problem from the case and options, run it into ``args.out`` and summarise.
 
-    Replace this body with a call into the solver in ``src/gravity_collapse/``. Return
-    ``{"status": "reached_stop"}`` only when the declared stop criterion was met.
+    Returns ``{"status": "reached_stop"}`` when the run met one of the driver's declared stops.
     """
-    raise NotImplementedError("define the disk_cavity solver in src/gravity_collapse/ and call it from solve()")
+    from gravity_collapse.driver import CollapseDriver, DriverSettings
+    from gravity_collapse.mesh import MeshSettings
+    from gravity_collapse.parameters import Physics
+    from gravity_collapse.problem import DiskCavityProblem
+
+    physics = Physics.from_case(case["physics"])
+    mesh = MeshSettings(h_interface=args.h_interface, h_edge=args.h_edge, h_max=args.h_max,
+                        grading=args.grading)
+    settings = DriverSettings(
+        t_end=args.t_end, t_post_end=args.t_post_end, max_steps=args.max_steps,
+        max_wall_s=args.max_wall_s, r_cut=args.r_cut if args.r_cut > 0 else None,
+        elements_per_scale=args.elements_per_scale, h_floor=args.h_floor,
+        focus_start=args.focus_start, courant=args.courant, dt_max=args.dt_max,
+        scale_rate=args.scale_rate, edge_courant=args.edge_courant, snapshot_dt=args.snapshot_dt,
+        snapshot_dt_post=args.snapshot_dt_post, field_snapshots=not args.no_field_snapshots)
+    out = args.out.resolve()
+    (out / "parameters.json").write_text(json.dumps(
+        {"physics": physics.__dict__, "mesh": mesh.__dict__, "driver": settings.__dict__},
+        indent=1, default=str) + "\n")
+    problem = DiskCavityProblem(physics, mesh=mesh)
+    problem.extrapolate_guess = not args.no_extrapolate
+    problem.set_output_directory(str(out))
+    with problem:
+        problem.initialise()
+        driver = CollapseDriver(problem, settings, out)
+        if restart is not None:
+            from pyoomph.output.states import copy_state_file
+
+            state = Path(restart["path"])
+            local = out / "restart" / state.name
+            local.parent.mkdir(exist_ok=True)
+            copy_state_file(str(state), str(local))
+            problem.load_state(str(local))
+            meta = json.loads(state.with_suffix(".json").read_text(encoding="utf-8"))
+            driver.restore(meta)
+        result = driver.run()
+    (out / "summary.json").write_text(json.dumps(result, indent=1, default=float) + "\n")
+    reason = result["stop"]["reason"]
+    declared = {"end-time", "post-cut-end", "pinch-off-approach", "downward-jet-at-disk",
+                "self-contact-approach", "jet-neck-approach"}
+    return {"status": "reached_stop" if reason in declared else "stopped_early", **result}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -177,7 +248,10 @@ def main(argv: list[str] | None = None) -> int:
     except FileExistsError as exc:
         raise SystemExit(f"refused: {args.out / MANIFEST} exists; a run manifest is never replaced") from exc
     with (args.out / "progress.jsonl").open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps({"event": "start", "case_id": case["case_id"], "component_commit": commit}) + "\n")
+        cpus = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None
+        stream.write(json.dumps({"event": "start", "case_id": case["case_id"], "component_commit": commit,
+                                 "cpus_allowed": cpus,
+                                 "omp_num_threads": os.environ.get("OMP_NUM_THREADS")}) + "\n")
     summary = solve(args, case, restart)
     with (args.out / "progress.jsonl").open("a", encoding="utf-8") as stream:
         stream.write(json.dumps({"event": "end", "status": summary.get("status")}) + "\n")
