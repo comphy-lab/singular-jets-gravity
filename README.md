@@ -12,8 +12,11 @@ outgoing jets.
 
 - `src/gravity_collapse/`: physical parameters (`parameters.py`), mesh template (`mesh.py`),
   pyoomph problem (`problem.py`), time-stepping driver with resolution control and the cut
-  (`driver.py`), free-surface geometry and diagnostics (`geometry.py`), case validation
-  (`cases.py`) and provenance helpers (`provenance.py`).
+  (`driver.py`), free-surface geometry and diagnostics (`geometry.py`), self-contact detection and
+  fold joining (`selfcontact.py`), the free-surface transfer chart (`chart.py`), mesh validity
+  checks (`meshguard.py`), the guarded linear solver (`linsolve.py`), the split of the absolute
+  time into an offset and the solver's time (`timebase.py`), case validation (`cases.py`) and
+  provenance helpers (`provenance.py`).
 - `simulationCases/`: runner `run_disk_cavity.py`, default case `disk_cavity.json` and the
   case-schema table.
 - `testCases/`: software tests.
@@ -30,14 +33,41 @@ gas at zero pressure; surface tension may be switched off. The zero-thickness di
 the undisturbed surface and accelerates smoothly to its constant speed; the free surface is
 pinned to its edge. BDF2 time stepping, with the step limited by the free-surface speed near
 the axis, the rate of change of the local collapse scale and the motion of the disk relative
-to the edge elements.
+to the edge elements. The absolute time is held as an offset plus the solver's own time; when
+the solver's time no longer resolves the step by a wide margin, the offset absorbs it exactly, so
+that the lengths of steps many orders of magnitude below the elapsed time stay resolved without
+changing the absolute time or the step history, and the time since pinch-off keeps its own
+relative precision. Node coordinates remain absolute: a step over which the disk moves by less
+than a declared multiple of the spacing of the doubles at its position is not attempted, and the
+run stops there with a named reason.
 
-Near the axis the element size follows the neck radius before pinch-off and the jet-base
-radius after it. When the neck becomes narrower than a prescribed cut radius, the neck is
-replaced by two caps on the axis, the fields are transferred to the new mesh and the time
-history restarts impulsively. The driver records the neck radius, its axial curvature and
-closing speed, the jet-base radius and height, the volume flux through the jet base, global
-volume, energy and momentum budgets, free-surface profiles and field snapshots.
+Near the axis the element size follows the neck radius before pinch-off and, after it, the
+smallest of the jet-base radii and the tip radii of curvature, but never a scale below a fixed
+fraction of the cut radius: this is the declared regularisation scale of the post-pinch flow,
+below which features are not resolved further. When the neck becomes narrower than a prescribed
+cut radius, the neck is replaced by two caps on the axis, the fields are transferred to the new
+mesh and the time history restarts impulsively; in the former gas thread the transferred radial
+velocity is tapered to zero on the axis. After the cut, a fold of the free surface that closes
+across a gas gap (the converging cavity wall meeting the flank of a jet) is joined: the trapped
+ring of gas is removed and the liquid replacing it starts at rest. The removed gas volumes and the
+budgets on both sides of every cut and merge are recorded.
+
+Across a mesh rebuild, the free-surface data are transferred through an absolute arclength
+chart: each new free-surface node reads the old surface at its orthogonal projection, so a change
+in total surface length elsewhere does not displace the transferred data. After a rebuild, an
+element whose curved free-surface edge folds over its own vertices is repaired by straightening
+that edge. Each Newton solve starts from the linear extrapolation of the last two time levels,
+reduced until every element keeps a positive Jacobian at its integration points; the first step
+after a rebuild is at most a fixed fraction of the previous one. A linear system with non-finite
+entries is rejected and the step retried with a fresh factorisation. A solve is accepted only once
+its last Newton update is small against the local element size and the local speed, and its
+residual is below a tolerance that scales with the inverse of the smaller step of the solve's own
+BDF stencil, as round-off in the time derivatives does. Before each step the full solver
+state is recorded; a step whose Newton solve fails at the solver's smallest step is restored
+exactly, the mesh is rebuilt and the step retried with a shorter one, a bounded number of times,
+after which the run stops from the restored state. The driver records the neck radius, its axial
+curvature and closing speed, the jet-base radius and height, the volume flux through the jet base,
+global volume, energy and momentum budgets, free-surface profiles and field snapshots.
 
 The dependency is pinned in `pyproject.toml` and `uv.lock` to `comphy-lab/pyoomph` release
 `comphy-2026.09.21.1`, commit `f912ac10cdbb170e58aca3a337f0aa4ed13cf1e0`.

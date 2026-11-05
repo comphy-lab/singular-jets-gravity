@@ -13,7 +13,7 @@ cylindrical container ``0 <= r <= R_c``, ``z >= -H``. Named boundaries:
 The first mesh puts the free surface at ``z = 0``. Every rebuild passes splines through the current
 interface nodes, with the disk at its current height. A pending :class:`~gravity_collapse.geometry.CutPlan`
 is consumed by the next rebuild, which then builds the two post-pinch chains and the liquid
-bridge on the axis.
+bridge on the axis; pending replacement chains (a merged fold) are consumed the same way.
 
 The element size is the smallest of four graded fields: distance from the whole free surface
 (``h_interface``), from the disk edge (``h_edge``), from the focus attractors (interface nodes
@@ -98,12 +98,17 @@ class DiskCavityMesh(GmshTemplate):
         self.domain_name = domain_name
         self.focus: Focus | None = None  # set by the driver before a resolution-driven rebuild
         self.pending_cut: CutPlan | None = None  # consumed by the next rebuild
+        self.pending_chains: list | None = None  # replacement chains (a merged fold), likewise
         self.pinched = False  # whether the free surface has been cut at the neck
 
     # ------------------------------------------------------------------ current boundaries
 
     def _now(self) -> float:
-        return float(self.get_problem().get_current_time(dimensional=False, as_float=True))
+        """The absolute time of the problem (pyoomph's time plus the problem's time offset)."""
+        problem = self.get_problem()
+        if hasattr(problem, "time_offset"):
+            return float(problem.time())
+        return float(problem.get_current_time(dimensional=False, as_float=True))
 
     def _current_chains(self, z_d: float) -> list[list[tuple[float, float]]]:
         """The current interface polylines, each starting at its end nearer the disk edge."""
@@ -168,6 +173,9 @@ class DiskCavityMesh(GmshTemplate):
                 chains = [plan.lower, plan.upper]
                 self.pending_cut = None
                 self.pinched = True
+            elif self.pending_chains is not None:
+                chains = [list(c) for c in self.pending_chains]
+                self.pending_chains = None
             else:
                 chains = self._current_chains(z_d)
 

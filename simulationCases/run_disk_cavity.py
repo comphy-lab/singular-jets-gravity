@@ -38,6 +38,12 @@ CASE_FIELDS_USED = ["schema", "case_id", "physics.froude", "physics.weber", "phy
                     "physics.container_radius", "physics.container_depth", "physics.edge_velocity"]
 UNITS = "inertial: lengths R0 (disk radius), velocities V0 (disk speed), time R0/V0, pressure rho V0^2"
 STOP_STATUSES = ("reached_stop",)
+# the driver's declared stops: the end of the interval, the approach of a feature the method does
+# not resolve (pinch-off without a cut, a jet neck, self-contact, the jet at the disk) and the step
+# below which the node coordinates no longer resolve the disk's displacement
+DECLARED_STOPS = frozenset({"end-time", "post-cut-end", "pinch-off-approach",
+                            "downward-jet-at-disk", "self-contact-approach", "jet-neck-approach",
+                            "precision-limit"})
 
 
 def sha256(path: Path) -> str:
@@ -67,12 +73,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-wall-s", type=float, default=None, help="stop after this wall time")
     parser.add_argument("--r-cut", type=float, default=2e-3,
                         help="cut radius of the neck; 0 stops at the pinch-off approach instead")
+    parser.add_argument("--no-cut-taper", action="store_true",
+                        help="keep the transferred radial velocity in the former gas thread")
+    parser.add_argument("--no-fold-merge", action="store_true",
+                        help="stop at a closing gas fold instead of joining it")
     parser.add_argument("--h-interface", type=float, default=0.025)
     parser.add_argument("--h-edge", type=float, default=0.004)
     parser.add_argument("--h-max", type=float, default=0.8)
     parser.add_argument("--grading", type=float, default=0.25)
     parser.add_argument("--elements-per-scale", type=float, default=12.0)
     parser.add_argument("--h-floor", type=float, default=2e-5)
+    parser.add_argument("--post-scale-floor", type=float, default=0.25,
+                        help="after the cut, resolve no feature below this fraction of the "
+                             "cut radius")
     parser.add_argument("--focus-start", type=float, default=0.25)
     parser.add_argument("--courant", type=float, default=0.4)
     parser.add_argument("--dt-max", type=float, default=0.01)
@@ -102,6 +115,8 @@ def option_problems(args: argparse.Namespace) -> list[str]:
         value = getattr(args, name)
         if not math.isfinite(value) or value <= 0:
             problems.append(f"--{name.replace('_', '-')} must be finite and positive")
+    if not math.isfinite(args.post_scale_floor) or not 0 <= args.post_scale_floor <= 1:
+        problems.append("--post-scale-floor must lie in [0, 1]")
     if not math.isfinite(args.r_cut) or args.r_cut < 0:
         problems.append("--r-cut must be finite and non-negative")
     elif args.r_cut >= args.focus_start:
@@ -165,8 +180,10 @@ def solve(args: argparse.Namespace, case: dict, restart: dict | None) -> dict:
     settings = DriverSettings(
         t_end=args.t_end, t_post_end=args.t_post_end, max_steps=args.max_steps,
         max_wall_s=args.max_wall_s, r_cut=args.r_cut if args.r_cut > 0 else None,
+        cut_taper=not args.no_cut_taper, fold_merge=not args.no_fold_merge,
         elements_per_scale=args.elements_per_scale, h_floor=args.h_floor,
-        focus_start=args.focus_start, courant=args.courant, dt_max=args.dt_max,
+        post_scale_floor=args.post_scale_floor, focus_start=args.focus_start,
+        courant=args.courant, dt_max=args.dt_max,
         scale_rate=args.scale_rate, edge_courant=args.edge_courant, snapshot_dt=args.snapshot_dt,
         snapshot_dt_post=args.snapshot_dt_post, field_snapshots=not args.no_field_snapshots)
     out = args.out.resolve()
@@ -192,9 +209,7 @@ def solve(args: argparse.Namespace, case: dict, restart: dict | None) -> dict:
         result = driver.run()
     (out / "summary.json").write_text(json.dumps(result, indent=1, default=float) + "\n")
     reason = result["stop"]["reason"]
-    declared = {"end-time", "post-cut-end", "pinch-off-approach", "downward-jet-at-disk",
-                "self-contact-approach", "jet-neck-approach"}
-    return {"status": "reached_stop" if reason in declared else "stopped_early", **result}
+    return {"status": "reached_stop" if reason in DECLARED_STOPS else "stopped_early", **result}
 
 
 def main(argv: list[str] | None = None) -> int:

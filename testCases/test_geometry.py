@@ -27,6 +27,17 @@ class NeckTests(unittest.TestCase):
         self.assertAlmostEqual(neck.R_z, 0.5, delta=0.02)
         self.assertAlmostEqual(neck.ur_n, -0.5)
 
+    def test_axial_curvature_survives_a_wiggling_node(self):
+        # a slender neck sampled at the mesh scale, with one node displaced inwards near the
+        # minimum: the fit window must not end at the first non-monotone node
+        c = neck_chain(r_n=0.01, R=0.05, n=801)
+        clean = find_neck(c).R_z
+        i = int(np.argmin(c.r[1:]) + 1)
+        c.r[i + 3] -= 0.002 * (c.r[i + 3] - 0.01)
+        wiggly = find_neck(c).R_z
+        self.assertAlmostEqual(clean, 0.05, delta=0.002)
+        self.assertAlmostEqual(wiggly, clean, delta=0.02 * clean)
+
     def test_disk_edge_is_not_a_neck(self):
         z = np.linspace(0, 1, 50)
         c = Chain(np.ones(50), z, np.zeros(50), np.zeros(50))
@@ -74,6 +85,30 @@ class CutTests(unittest.TestCase):
         neck = find_neck(c)
         with self.assertRaises(ValueError):
             plan_cut(c.r, c.z, neck.index, 2e-3)
+
+
+class AxisTaperTests(unittest.TestCase):
+    def test_taper_vanishes_on_the_axis_and_is_one_at_the_old_wall_and_outside(self):
+        from gravity_collapse.geometry import axis_taper
+        nz = np.linspace(-0.01, 0.01, 21)
+        nr = 1e-3 + 10 * nz**2  # the removed neck, r_old(z)
+        z = np.array([0.0, 0.0, 0.0, 0.005, 0.02, 0.0])
+        r = np.array([0.0, 5e-4, 1e-3, 1.25e-3 - 1e-9, 1e-4, 2e-3])
+        f = axis_taper(r, z, nr, nz)
+        self.assertEqual(f[0], 0.0)  # on the axis
+        self.assertAlmostEqual(f[1], 0.5)  # half-way to the old wall
+        self.assertEqual(f[2], 1.0)  # at the old wall
+        self.assertAlmostEqual(f[3], 1.0, places=5)
+        self.assertEqual(f[4], 1.0)  # beyond the splice heights
+        self.assertEqual(f[5], 1.0)  # in the old liquid
+
+    def test_cut_plan_carries_the_removed_neck(self):
+        c = neck_chain(r_n=5e-4, R=0.5)
+        plan = plan_cut(c.r, c.z, find_neck(c).index, 2e-3)
+        nr, nz = plan.neck
+        self.assertEqual(len(nr), plan.removed_nodes + 2)
+        self.assertGreaterEqual(min(nr[0], nr[-1]), 2e-3)
+        self.assertLess(min(nr), 2e-3)
 
 
 class SlopeTests(unittest.TestCase):
@@ -136,6 +171,13 @@ class TipAndJetNeckTests(unittest.TestCase):
         jn = jet_neck(drop, 190)
         self.assertIsNotNone(jn)
         self.assertGreater(jn[1], 3 * jn[0])
+
+    def test_a_node_across_the_axis_at_the_tip_is_not_a_neck(self):
+        from gravity_collapse.geometry import jet_neck
+        z = np.linspace(0, 1, 200)
+        r = 0.01 + 0.05 * z
+        r[0], r[1], r[2], r[3] = 0.0, 1e-6, -7e-7, 2e-6  # tip on the axis, one node just across
+        self.assertIsNone(jet_neck(Chain(r, -z, np.zeros(200), np.zeros(200)), 150))
 
 
 if __name__ == "__main__":

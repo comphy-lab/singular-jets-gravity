@@ -87,6 +87,10 @@ class RefusalTests(unittest.TestCase):
 
     def test_exit_status_is_zero_only_at_the_declared_stop(self) -> None:
         self.assertEqual(self.runner.exit_status({"status": "reached_stop"}), 0)
+        self.assertIn("precision-limit", self.runner.DECLARED_STOPS)
+        for failure in ("newton-failure-at-min-dt", "newton-failure-after-rescues", "dt-floor",
+                        "wall-time", "max-steps", "cut-impossible"):
+            self.assertNotIn(failure, self.runner.DECLARED_STOPS)
         for status in ("wall_limit", "step_limit", "newton_failure", "running", None):
             self.assertEqual(self.runner.exit_status({"status": status}), 1, status)
 
@@ -101,6 +105,10 @@ class RefusalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "out"
             self.assertIn("--t-end", self.refused(str(CASE), "--out", str(out), "--t-end", "-1"))
+            for floor in ("-0.1", "1.5", "nan"):
+                self.assertIn("--post-scale-floor",
+                              self.refused(str(CASE), "--out", str(out), "--post-scale-floor",
+                                           floor))
             self.assertFalse(out.exists())
 
     def test_fresh_run_into_an_existing_run_is_refused(self) -> None:

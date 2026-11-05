@@ -31,8 +31,11 @@ pressure `rho V0^2`):
 
 The options set every numerical parameter and the stop criterion: mesh sizes
 (`--h-interface`, `--h-edge`, `--h-max`, `--grading`), resolution of the collapse
-(`--elements-per-scale`, `--h-floor`, `--focus-start`), step limits (`--courant`,
+(`--elements-per-scale`, `--h-floor`, `--focus-start`), the smallest scale resolved after the
+cut as a fraction of the cut radius (`--post-scale-floor`), step limits (`--courant`,
 `--edge-courant`, `--scale-rate`, `--dt-max`), the cut radius (`--r-cut`, `0` stops before
-pinch-off instead), output cadence and stop times. The runner refuses an invalid case or option,
-and an output folder that already holds anything, before it writes. A restart
+pinch-off instead), the velocity taper in the former gas thread (`--no-cut-taper`), the joining of
+closing gas folds after the cut (`--no-fold-merge`), output cadence and stop times. The runner
+refuses an invalid case or option, and an output folder that already holds anything, before it
+writes. A restart
 (`--restart-from <state>`) continues a state of the same case into its own new folder.

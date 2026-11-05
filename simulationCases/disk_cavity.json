@@ -22,8 +22,9 @@
     "reynolds": 20000,
     "disk_radius": 1.0,
     "disk_slip": "free-slip",
-    "disk_ramp_time": 0.01,
+    "disk_ramp_time": 0.1,
     "container_radius": 12.0,
-    "container_depth": 20.0
+    "container_depth": 20.0,
+    "edge_velocity": "free"
   }
 }

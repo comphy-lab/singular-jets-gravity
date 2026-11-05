@@ -13,8 +13,8 @@ Definitions, chosen to match those used for other CoMPhy singular-jet calculatio
 
 * **Neck**: the narrowest interior local minimum of ``r`` along the pre-pinch chain, refined by a
   parabola through the neighbouring nodes. ``r_n`` is its radius and ``z_n`` its height. The
-  axial radius of curvature ``R_z`` comes from a fit ``r = r_n + (z - z_n)^2/(2 R_z)`` over nodes
-  with ``r <= curvature_window r_n``.
+  axial radius of curvature ``R_z`` is that of a quartic fit of ``r(z)`` over the contiguous nodes
+  with ``r <= curvature_window r_n``, at its minimum.
 * **Jet base** (upper chain): the lowest point of the chain within ``r_search`` of the axis. ``r_j``
   is its radius and ``z_b`` its height. While the tip on the axis is the lowest point, no jet
   stands and ``r_j = 0``; the jet is born once the tip stands above the base by ``rise_tol``. The
@@ -120,19 +120,36 @@ def find_neck(chain: Chain, skip: int = 2, r_max: float = 0.95,
     ur_n = float((1 - frac) * chain.ur[i] + frac * chain.ur[j])
     uz_n = float((1 - frac) * chain.uz[i] + frac * chain.uz[j])
 
-    R_z = float("nan")
+    return Neck(r_n=r_n, z_n=z_n, index=i, ur_n=ur_n, uz_n=uz_n,
+                R_z=_axial_curvature_radius(r, z, i, z_n, curvature_window * r_n))
+
+
+def _axial_curvature_radius(r: np.ndarray, z: np.ndarray, i: int, z_n: float,
+                            r_max: float) -> float:
+    """Radius of curvature of ``r(z)`` at the neck from a fit over every contiguous node around
+    node ``i`` with ``r <= r_max``: a quartic about ``z_n`` (a quadratic with fewer than seven
+    nodes), evaluated at the fitted minimum. A node that is not monotone in ``r`` does not end the
+    window. NaN when fewer than five nodes are available or the fit is not convex there."""
     lo, hi = i, i
-    while lo > 0 and r[lo - 1] <= curvature_window * r_n and r[lo - 1] >= r[lo]:
+    while lo > 0 and r[lo - 1] <= r_max:
         lo -= 1
-    while hi < len(r) - 1 and r[hi + 1] <= curvature_window * r_n and r[hi + 1] >= r[hi]:
+    while hi < len(r) - 1 and r[hi + 1] <= r_max:
         hi += 1
-    if hi - lo + 1 >= 5:
-        dz = z[lo:hi + 1] - z_n
-        A = np.column_stack([np.ones_like(dz), dz, dz**2])
-        coef, *_ = np.linalg.lstsq(A, r[lo:hi + 1], rcond=None)
-        if coef[2] > 0:
-            R_z = float(1.0 / (2.0 * coef[2]))
-    return Neck(r_n=r_n, z_n=z_n, index=i, ur_n=ur_n, uz_n=uz_n, R_z=R_z)
+    count = hi - lo + 1
+    if count < 5:
+        return float("nan")
+    dz = z[lo:hi + 1] - z_n
+    scale = float(np.max(np.abs(dz)))
+    if not scale > 0:
+        return float("nan")
+    x = dz / scale
+    c = np.polyfit(x, r[lo:hi + 1], 4 if count >= 7 else 2)
+    roots = np.roots(np.polyder(c))
+    roots = roots[np.isreal(roots)].real
+    roots = roots[np.abs(roots) <= 1.0]
+    x0 = float(roots[np.argmin(np.polyval(c, roots))]) if len(roots) else 0.0
+    curv = float(np.polyval(np.polyder(c, 2), x0)) / scale**2
+    return 1.0 / curv if curv > 0 else float("nan")
 
 
 # ----------------------------------------------------------------------------- post-pinch jets
@@ -202,16 +219,17 @@ def jet_neck(chain: Chain, base_index: int, head_ratio: float = 3.0) -> tuple[fl
     """A neck on the jet between its tip (node 0) and its base: ``(r_neck, r_head)`` or None.
 
     A neck counts only when the head between it and the tip is at least ``head_ratio`` times
-    wider, which separates a drop about to detach from the taper of a young jet.
+    wider, which separates a drop about to detach from the taper of a young jet. A node at or
+    across the axis next to the tip (``r <= 0``) is not a neck.
     """
     if base_index < 6:
         return None
     r = chain.r[:base_index + 1]
     best = None
     for i in range(2, len(r) - 2):
-        if r[i] < r[i - 1] and r[i] <= r[i + 1]:
+        if r[i] > 0 and r[i] < r[i - 1] and r[i] <= r[i + 1]:
             head = float(np.max(r[:i]))
-            if head >= head_ratio * r[i] and (best is None or r[i] < best[0]):
+            if head > 0 and head >= head_ratio * r[i] and (best is None or r[i] < best[0]):
                 best = (float(r[i]), head)
     return best
 
@@ -269,6 +287,31 @@ class CutPlan:
     r_splice_upper: float
     removed_nodes: int
     gas_volume_removed: float  # revolved gas volume between the removed neck and the caps
+    # removed neck (r, z), splice to splice
+    neck: tuple[tuple[float, ...], tuple[float, ...]] = ((), ())
+
+
+def axis_taper(r: np.ndarray, z: np.ndarray, neck_r, neck_z) -> np.ndarray:
+    """Factor ``r / r_old(z)`` for points inside the removed neck (the former gas thread between
+    the splice heights), 1 elsewhere.
+
+    Multiplying the radial velocity transferred into the former gas thread by this factor makes
+    it vanish on the axis like the stagnation-point flow that replaces the closing neck
+    (``u_r`` proportional to ``r``), and leaves it unchanged at the old wall.
+    """
+    r = np.asarray(r, dtype=float)
+    z = np.asarray(z, dtype=float)
+    nr = np.asarray(neck_r, dtype=float)
+    nz = np.asarray(neck_z, dtype=float)
+    out = np.ones_like(r)
+    if len(nr) < 2:
+        return out
+    order = np.argsort(nz)
+    inside = (z > nz.min()) & (z < nz.max())
+    r_old = np.interp(z, nz[order], nr[order])
+    sel = inside & (r < r_old) & (r_old > 0)
+    out[sel] = r[sel] / r_old[sel]
+    return out
 
 
 def _cap(r0: float, z0: float, height: float, n: int, upward: bool) -> list[tuple[float, float]]:
@@ -290,7 +333,8 @@ def plan_cut(r: np.ndarray, z: np.ndarray, neck_index: int, r_cut: float,
     ``r``, ``z`` run from the disk edge to the wall. The splice nodes are the nearest nodes on each
     side of the neck with ``r >= r_cut``; the nodes between them are removed and replaced by caps
     whose height is the splice radius, reduced when the two caps would otherwise come closer than
-    half a splice radius.
+    half a splice radius. The removed neck is returned with the plan, for the velocity taper in the
+    former gas thread.
     """
     r = np.asarray(r, dtype=float)
     z = np.asarray(z, dtype=float)
@@ -330,4 +374,6 @@ def plan_cut(r: np.ndarray, z: np.ndarray, neck_index: int, r_cut: float,
     return CutPlan(lower=lower, upper=upper, z_lower_tip=float(lower[-1][1]),
                    z_upper_tip=float(upper[0][1]), r_splice_lower=float(r_lo),
                    r_splice_upper=float(r_hi), removed_nodes=int(hi - lo - 1),
-                   gas_volume_removed=float(gas))
+                   gas_volume_removed=float(gas),
+                   neck=(tuple(float(x) for x in r[lo:hi + 1]),
+                         tuple(float(x) for x in z[lo:hi + 1])))
