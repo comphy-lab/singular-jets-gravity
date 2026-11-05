@@ -35,15 +35,23 @@ from gravity_collapse.provenance import (  # noqa: E402
 RUNNER_SCHEMA = "pyoomph-runner-manifest-v1"
 CASE_FIELDS_USED = ["schema", "case_id", "physics.froude", "physics.weber", "physics.reynolds",
                     "physics.disk_radius", "physics.disk_slip", "physics.disk_ramp_time",
-                    "physics.container_radius", "physics.container_depth", "physics.edge_velocity"]
+                    "physics.container_radius", "physics.container_depth", "physics.edge_velocity",
+                    "physics.gas_model", "physics.gas_density_ratio", "physics.gas_sound_speed",
+                    "physics.gas_mach_limit", "physics.gas_unsteady", "physics.gas_mouth_z",
+                    "physics.gas_gamma", "physics.gas_quasisteady_limit"]
 UNITS = "inertial: lengths R0 (disk radius), velocities V0 (disk speed), time R0/V0, pressure rho V0^2"
 STOP_STATUSES = ("reached_stop",)
 # the driver's declared stops: the end of the interval, the approach of a feature the method does
-# not resolve (pinch-off without a cut, a jet neck, self-contact, the jet at the disk) and the step
-# below which the node coordinates no longer resolve the disk's displacement
+# not resolve (pinch-off without a cut, a jet neck, self-contact, the jet at the disk), the step
+# below which the node coordinates no longer resolve the disk's displacement, and the limits of
+# the gas models: with the bernoulli1d gas the Mach number at the neck beyond which an
+# incompressible gas is not a model of air, with the nozzle gas the ratio of the acoustic time to
+# the closing time of the neck beyond which a quasi-steady nozzle is not a model of the gas flow,
+# and the sonic mass flux of a section that the nozzle law cannot choke
 DECLARED_STOPS = frozenset({"end-time", "post-cut-end", "pinch-off-approach",
                             "downward-jet-at-disk", "self-contact-approach", "jet-neck-approach",
-                            "precision-limit"})
+                            "precision-limit", "gas-mach-limit", "gas-quasi-steady-limit",
+                            "gas-sonic-limit"})
 
 
 def sha256(path: Path) -> str:
@@ -76,7 +84,35 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-cut-taper", action="store_true",
                         help="keep the transferred radial velocity in the former gas thread")
     parser.add_argument("--no-fold-merge", action="store_true",
-                        help="stop at a closing gas fold instead of joining it")
+                        help="stop at a closing gas fold instead of joining it; folds are then "
+                             "not examined at all, so a closing liquid sheet is not opened "
+                             "either (as with --no-sheet-open)")
+    parser.add_argument("--merge-keep-surface-velocity", action="store_true",
+                        help="after a merge, keep the transferred velocity on the free-surface "
+                             "nodes across the former gas pocket; by default every node inside "
+                             "the pocket's polygon starts at rest")
+    parser.add_argument("--no-tip-trim", action="store_true",
+                        help="stop at a jet neck instead of trimming the jet")
+    parser.add_argument("--trim-cap", choices=("radius", "neck"), default="radius",
+                        help="radius: cut a jet that is due for trimming at the first node, from "
+                             "its neck or from the base end of its thin stretch towards the base, "
+                             "where it is at least the trim radius wide, with a cap tangent to the "
+                             "old surface there and the trim radius high (at most half the "
+                             "distance to the old tip), so that the new tip is at least four "
+                             "focus elements wide, and as high unless the old tip was nearer than "
+                             "twice the trim radius (a neck whose cut is refused is cut at its "
+                             "own node as with 'neck'); neck: cut at the "
+                             "neck node with a quarter-ellipse cap of the neck radius, and no "
+                             "length rule")
+    parser.add_argument("--trim-length", type=float, default=10.0,
+                        help="with --trim-cap radius, also trim a jet whose stretch next to its "
+                             "base narrower than the trim radius is longer than this many base "
+                             "radii; 0 never")
+    parser.add_argument("--trim-clearance", type=float, default=0.5,
+                        help="no trim cut and no deleted sheet lobe closer to a jet base than "
+                             "this many base radii (at least the post-pinch floor)")
+    parser.add_argument("--no-sheet-open", action="store_true",
+                        help="stop at a closing liquid sheet instead of opening it")
     parser.add_argument("--h-interface", type=float, default=0.025)
     parser.add_argument("--h-edge", type=float, default=0.004)
     parser.add_argument("--h-max", type=float, default=0.8)
@@ -121,6 +157,10 @@ def option_problems(args: argparse.Namespace) -> list[str]:
         problems.append("--r-cut must be finite and non-negative")
     elif args.r_cut >= args.focus_start:
         problems.append("--r-cut must be below --focus-start")
+    for name in ("trim_length", "trim_clearance"):
+        value = getattr(args, name)
+        if not math.isfinite(value) or value < 0:
+            problems.append(f"--{name.replace('_', '-')} must be finite and non-negative")
     if args.max_wall_s is not None and (not math.isfinite(args.max_wall_s) or args.max_wall_s <= 0):
         problems.append("--max-wall-s must be finite and positive")
     return problems
@@ -164,12 +204,32 @@ def check_restart(state: Path, out: Path, case_sha256: str) -> dict:
             "parent_manifest": {"path": str(parent / MANIFEST), "sha256": sha256(parent / MANIFEST)}}
 
 
+def driver_settings(args: argparse.Namespace):
+    """The driver settings the options select (``--no-fold-merge`` also turns sheet opening off,
+    and ``--trim-cap neck`` the length rule; the recorded settings show the values in effect)."""
+    from gravity_collapse.driver import DriverSettings
+
+    return DriverSettings(
+        t_end=args.t_end, t_post_end=args.t_post_end, max_steps=args.max_steps,
+        max_wall_s=args.max_wall_s, r_cut=args.r_cut if args.r_cut > 0 else None,
+        cut_taper=not args.no_cut_taper, fold_merge=not args.no_fold_merge,
+        merge_keep_surface_velocity=args.merge_keep_surface_velocity,
+        tip_trim=not args.no_tip_trim, trim_cap=args.trim_cap,
+        trim_length=args.trim_length, trim_clearance=args.trim_clearance,
+        sheet_open=not args.no_sheet_open,
+        elements_per_scale=args.elements_per_scale, h_floor=args.h_floor,
+        post_scale_floor=args.post_scale_floor, focus_start=args.focus_start,
+        courant=args.courant, dt_max=args.dt_max,
+        scale_rate=args.scale_rate, edge_courant=args.edge_courant, snapshot_dt=args.snapshot_dt,
+        snapshot_dt_post=args.snapshot_dt_post, field_snapshots=not args.no_field_snapshots)
+
+
 def solve(args: argparse.Namespace, case: dict, restart: dict | None) -> dict:
     """Build the pyoomph problem from the case and options, run it into ``args.out`` and summarise.
 
     Returns ``{"status": "reached_stop"}`` when the run met one of the driver's declared stops.
     """
-    from gravity_collapse.driver import CollapseDriver, DriverSettings
+    from gravity_collapse.driver import CollapseDriver
     from gravity_collapse.mesh import MeshSettings
     from gravity_collapse.parameters import Physics
     from gravity_collapse.problem import DiskCavityProblem
@@ -177,15 +237,7 @@ def solve(args: argparse.Namespace, case: dict, restart: dict | None) -> dict:
     physics = Physics.from_case(case["physics"])
     mesh = MeshSettings(h_interface=args.h_interface, h_edge=args.h_edge, h_max=args.h_max,
                         grading=args.grading)
-    settings = DriverSettings(
-        t_end=args.t_end, t_post_end=args.t_post_end, max_steps=args.max_steps,
-        max_wall_s=args.max_wall_s, r_cut=args.r_cut if args.r_cut > 0 else None,
-        cut_taper=not args.no_cut_taper, fold_merge=not args.no_fold_merge,
-        elements_per_scale=args.elements_per_scale, h_floor=args.h_floor,
-        post_scale_floor=args.post_scale_floor, focus_start=args.focus_start,
-        courant=args.courant, dt_max=args.dt_max,
-        scale_rate=args.scale_rate, edge_courant=args.edge_courant, snapshot_dt=args.snapshot_dt,
-        snapshot_dt_post=args.snapshot_dt_post, field_snapshots=not args.no_field_snapshots)
+    settings = driver_settings(args)
     out = args.out.resolve()
     (out / "parameters.json").write_text(json.dumps(
         {"physics": physics.__dict__, "mesh": mesh.__dict__, "driver": settings.__dict__},

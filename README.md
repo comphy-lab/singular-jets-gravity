@@ -13,10 +13,11 @@ outgoing jets.
 - `src/gravity_collapse/`: physical parameters (`parameters.py`), mesh template (`mesh.py`),
   pyoomph problem (`problem.py`), time-stepping driver with resolution control and the cut
   (`driver.py`), free-surface geometry and diagnostics (`geometry.py`), self-contact detection and
-  fold joining (`selfcontact.py`), the free-surface transfer chart (`chart.py`), mesh validity
-  checks (`meshguard.py`), the guarded linear solver (`linsolve.py`), the split of the absolute
-  time into an offset and the solver's time (`timebase.py`), case validation (`cases.py`) and
-  provenance helpers (`provenance.py`).
+  fold joining (`selfcontact.py`), jet trimming and sheet opening (`liquidevents.py`), the gas in
+  the cavity (`gas.py`), the free-surface transfer chart (`chart.py`), mesh validity checks
+  (`meshguard.py`), the guarded linear solver (`linsolve.py`), the split of the absolute time into
+  an offset and the solver's time (`timebase.py`), case validation (`cases.py`) and provenance
+  helpers (`provenance.py`).
 - `simulationCases/`: runner `run_disk_cavity.py`, default case `disk_cavity.json` and the
   case-schema table.
 - `testCases/`: software tests.
@@ -28,18 +29,34 @@ radius `R0`, disk speed `V0`, time `R0/V0`, pressure `rho V0^2`), with Froude, W
 Reynolds numbers `Fr = V0^2/(g R0)`, `We = rho V0^2 R0/gamma` and `Re = V0 R0/nu`. Taylor-Hood
 triangles on an arbitrary Lagrangian-Eulerian mesh with hyperelastic smoothing, rebuilt from
 the live free surface when elements distort and when the local resolution must change.
-The free surface carries the kinematic condition and the normal-stress balance with a passive
-gas at zero pressure; surface tension may be switched off. The zero-thickness disk starts in
-the undisturbed surface and accelerates smoothly to its constant speed; the free surface is
-pinned to its edge. BDF2 time stepping, with the step limited by the free-surface speed near
-the axis, the rate of change of the local collapse scale and the motion of the disk relative
-to the edge elements. The absolute time is held as an offset plus the solver's own time; when
-the solver's time no longer resolves the step by a wide margin, the offset absorbs it exactly, so
-that the lengths of steps many orders of magnitude below the elapsed time stay resolved without
-changing the absolute time or the step history, and the time since pinch-off keeps its own
-relative precision. Node coordinates remain absolute: a step over which the disk moves by less
-than a declared multiple of the spacing of the doubles at its position is not attempted, and the
-run stops there with a named reason.
+The free surface carries the kinematic condition and the normal-stress balance with the gas
+pressure; surface tension may be switched off. By default the gas is passive, at atmospheric
+pressure. Two quasi-one-dimensional models of the air in the cavity can replace it before
+pinch-off; both apply a gauge pressure to the cavity wall below the undisturbed surface, built
+from the motion of the wall after each step and held fixed during the next. The first is an
+incompressible gas obeying the unsteady Bernoulli equation, with atmospheric static pressure at
+the mouth while gas leaves the cavity and atmospheric stagnation pressure while it enters; it
+stops once the gas at the neck reaches a prescribed Mach number. The second treats the gas below
+the neck as a lumped adiabatic cavity that exchanges mass with the atmosphere through a
+quasi-steady isentropic nozzle, which chokes at sonic speed and recovers the atmospheric pressure
+above the neck through a normal shock; the compression of the cavity and the inertia of the gas
+column above it form a Helmholtz resonator. It stops once the acoustic time of the gas column
+above the neck reaches a prescribed multiple of the closing time of the neck, or once a section
+other than a choked throat would need more than its sonic mass flux; the sections next to a
+closing throat need more as soon as it chokes, so the law stops at the onset of choking rather
+than continuing through the choked regime. Both are switched
+off at the cut, a declared simplification, and stay off through the merges, sheet openings and
+jet trims that follow it and on a restart from any state written after it. The zero-thickness
+disk starts in the undisturbed surface and accelerates smoothly to its constant speed; the free
+surface is pinned to its edge. BDF2 time stepping, with the step limited by the free-surface
+speed near the axis, the rate of change of the local collapse scale and the motion of the disk
+relative to the edge elements. The absolute time is held as an offset plus the solver's own time;
+when the solver's time no longer resolves the step by a wide margin, the offset absorbs it exactly,
+so that the lengths of steps many orders of magnitude below the elapsed time stay resolved without
+changing the absolute time or the step history, and the time since pinch-off keeps its own relative
+precision. Node coordinates remain absolute: a step over which the disk moves by less than a
+declared multiple of the spacing of the doubles at its position is not attempted, and the run stops
+there with a named reason.
 
 Near the axis the element size follows the neck radius before pinch-off and, after it, the
 smallest of the jet-base radii and the tip radii of curvature, but never a scale below a fixed
@@ -49,8 +66,24 @@ cut radius, the neck is replaced by two caps on the axis, the fields are transfe
 mesh and the time history restarts impulsively; in the former gas thread the transferred radial
 velocity is tapered to zero on the axis. After the cut, a fold of the free surface that closes
 across a gas gap (the converging cavity wall meeting the flank of a jet) is joined: the trapped
-ring of gas is removed and the liquid replacing it starts at rest. The removed gas volumes and the
-budgets on both sides of every cut and merge are recorded.
+ring of gas is removed and the liquid replacing it starts at rest (optionally, its new free
+surface keeps the velocity transferred to it). A fold that closes across liquid, a thin sheet, is
+opened where its faces are closest, and the lobe of liquid isolated beyond the cut is deleted;
+folds are examined only while the joining of gas folds is on, so switching that off also switches
+the opening off. An opening is refused, and the run stops, when the deleted lobe would include
+gas or lies near a jet base. Jets are trimmed, a declared regularisation of the jet tips: a jet
+with a neck narrower than a declared trim radius, or with a stretch next to its base narrower than
+the trim radius and longer than a declared number of base radii, is cut where it is at least the
+trim radius wide, and closed there by a cap of that height, so that the new tip is resolved by a
+declared number of elements; a neck whose cut is refused is cut at its own node instead. No cut is
+made near the jet base. A neck that cannot be trimmed stops the run only where the run would have
+stopped without trimming. After a trim, the recorded tip position and speed are those of the
+trimmed jet, and running counts of each jet's trims mark these records. Each tip removed from the
+downward jet is carried on in free flight from its state at the trim, and the run stops when the
+lower of the downward tip and that estimate comes close to the disk, so trimming does not delay
+this stop. The removed gas and liquid volumes, the sampled axial momentum and
+kinetic energy of the removed liquid, the jet-base radius and height, and the budgets on both
+sides of every cut, merge, opening and trim are recorded.
 
 Across a mesh rebuild, the free-surface data are transferred through an absolute arclength
 chart: each new free-surface node reads the old surface at its orthogonal projection, so a change
@@ -67,7 +100,10 @@ state is recorded; a step whose Newton solve fails at the solver's smallest step
 exactly, the mesh is rebuilt and the step retried with a shorter one, a bounded number of times,
 after which the run stops from the restored state. The driver records the neck radius, its axial
 curvature and closing speed, the jet-base radius and height, the volume flux through the jet base,
-global volume, energy and momentum budgets, free-surface profiles and field snapshots.
+global volume, energy and momentum budgets, free-surface profiles and field snapshots. The energy
+budget is closed by the power of the disk on the liquid (the stress on its face and the surface
+tension at its edge) and the power of the gas pressure; before pinch-off the gas flux, speed,
+Mach number and pressure at the neck are recorded with every model, including the passive one.
 
 The dependency is pinned in `pyproject.toml` and `uv.lock` to `comphy-lab/pyoomph` release
 `comphy-2026.09.21.1`, commit `f912ac10cdbb170e58aca3a337f0aa4ed13cf1e0`.

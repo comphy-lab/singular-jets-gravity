@@ -8,9 +8,13 @@ Boundary conditions:
 
 * ``disk``: the nodes move with the disk, ``z = z_d(t)`` at fixed ``r``; the liquid has the disk's
   vertical velocity ``-V(t)``. With ``free-slip`` the radial velocity is free (no shear stress);
-  with ``no-slip`` it vanishes.
-* ``interface``: kinematic condition and the normal-stress balance with a passive gas at zero
-  pressure and the surface-stress coefficient ``1/We`` (zero without surface tension). At the disk
+  with ``no-slip`` it vanishes. The power of the disk on the liquid, the traction of the liquid's
+  stress on the disk face times the liquid velocity there, is the observable ``disk_power``.
+* ``interface``: kinematic condition and the normal-stress balance with the gas pressure and the
+  surface-stress coefficient ``1/We`` (zero without surface tension). The gas is passive, at zero
+  pressure, or, with ``gas_model`` ``bernoulli1d`` or ``nozzle``, pushes on the cavity wall below
+  the mouth with the gauge pressure of :mod:`~gravity_collapse.gas`, whose power and axial force on
+  the liquid are the interface observables ``gas_power`` and ``gas_force_z``. At the disk
   edge both node coordinates are prescribed, so the free surface is pinned to the edge and pyoomph
   pins the kinematic multiplier there. The edge node keeps the disk's velocity in both variants:
   the contact point belongs to the solid.
@@ -66,6 +70,7 @@ from pyoomph.expressions import dot, double_dot, exp, grad, transpose, var, vect
 from pyoomph.meshes.zeta import AssignZetaCoordinatesByEulerianCoordinate
 
 from .chart import ProjectedArclengthChart
+from .gas import CavityGas
 from .geometry import Chain, axis_taper
 from .mesh import DiskCavityMesh, MeshSettings
 from .meshguard import (NodalState, boundary_mask, element_nodes, folded_elements,
@@ -113,6 +118,9 @@ class DiskCavityProblem(Problem):
         super().__init__()
         self.phys = physics
         self.mesh_settings = mesh
+        # the gas in the cavity: its tables are updated by the driver; its pressure acts on the
+        # liquid only with gas_model "bernoulli1d" or "nozzle"
+        self.gas = CavityGas.from_physics(physics)
         self.remesh = remesh
         self.remesh_count = 0
         self.mesh_template: DiskCavityMesh | None = None
@@ -221,8 +229,24 @@ class DiskCavityProblem(Problem):
                                    momentum_z=var("velocity_y"),
                                    potential_energy=ph.gravity * z,
                                    dissipation=2 * ph.viscosity * double_dot(strain, strain))
-        surf = NavierStokesFreeSurface(surface_tension=ph.surface_tension)
-        surf += IntegralObservables(area=1)
+        # the power of the disk on the liquid: the traction sigma . n of the liquid's stress on the
+        # disk face (n out of the liquid; the bulk velocity gradient, not the surface gradient)
+        ub = var("velocity", domain="..")
+        strain_b = (grad(ub) + transpose(grad(ub))) / 2
+        n_d = var("normal")
+        traction_d = -var("pressure", domain="..") * n_d + 2 * ph.viscosity * dot(strain_b, n_d)
+        eqs += IntegralObservables(disk_power=dot(traction_d, ub)) @ "disk"
+        if ph.gas_applied:
+            # gauge pressure of the gas: the traction on the liquid is -P_g n, n out of the liquid
+            p_gas = self.gas.traction()
+            surf = NavierStokesFreeSurface(surface_tension=ph.surface_tension,
+                                           additional_normal_traction=p_gas)
+            n = var("normal")
+            surf += IntegralObservables(area=1, gas_power=-p_gas * dot(n, u),
+                                        gas_force_z=-p_gas * dot(n, vector(0, 1)))
+        else:
+            surf = NavierStokesFreeSurface(surface_tension=ph.surface_tension)
+            surf += IntegralObservables(area=1)
         eqs += surf @ "interface"
         if ph.edge_velocity == "free":
             # liquid leaves the free-slip disk round its edge; no unbalanced surface-tension force
@@ -397,7 +421,18 @@ class DiskCavityProblem(Problem):
                for name in ("volume", "kinetic_energy", "momentum_z", "potential_energy",
                             "dissipation")}
         out["area"] = float(surf.evaluate_observable("area"))
+        out["disk_power"] = float(self.get_mesh("liquid/disk").evaluate_observable("disk_power"))
+        for name in ("gas_power", "gas_force_z"):
+            out[name] = float(surf.evaluate_observable(name)) if self.phys.gas_applied else 0.0
         return out
+
+    def gas_power(self) -> float:
+        """The power of the gas pressure on the liquid with the current gas tables (zero without
+        an applied gas): measured after the tables are rebuilt, it is the power at the start of
+        the next step."""
+        if not self.phys.gas_applied:
+            return 0.0
+        return float(self.get_mesh("liquid/interface").evaluate_observable("gas_power"))
 
     def chains(self) -> list[Chain]:
         """Free-surface chains: one (edge -> wall) before the cut; lower (edge -> downward tip)
@@ -461,9 +496,15 @@ class DiskCavityProblem(Problem):
                 changed += 1
         return changed
 
-    def still_liquid_in(self, loop) -> int:
+    def still_liquid_in(self, loop, keep_surface: bool = False) -> int:
         """Set the velocity of the nodes inside the closed polygon ``loop`` (a merged gas pocket,
-        now liquid) to zero; returns the number of nodes changed."""
+        now liquid) to zero; returns the number of nodes changed.
+
+        Without ``keep_surface`` (the default) every node the inside test places in the polygon is
+        set to rest. With it the free-surface nodes keep their velocity: the new surface spanning
+        the former pocket lies on the polygon's own boundary, where the inside test is ambiguous,
+        so that some of its nodes would otherwise be at rest between neighbours moving with the
+        flow."""
         from .selfcontact import inside_loop
         bulk = self.get_mesh("liquid")
         idx = bulk.get_nodal_field_indices()
@@ -471,6 +512,8 @@ class DiskCavityProblem(Problem):
         nodes = list(bulk.nodes())
         pts = np.array([(n.x(0), n.x(1)) for n in nodes])
         mask = inside_loop(np.asarray(loop), pts)
+        if keep_surface:
+            mask &= ~boundary_mask(bulk, pts, "interface")
         for k in np.flatnonzero(mask):
             nodes[k].set_value(iu, 0.0)
             nodes[k].set_value(iv, 0.0)

@@ -14,7 +14,8 @@ Definitions, chosen to match those used for other CoMPhy singular-jet calculatio
 * **Neck**: the narrowest interior local minimum of ``r`` along the pre-pinch chain, refined by a
   parabola through the neighbouring nodes. ``r_n`` is its radius and ``z_n`` its height. The
   axial radius of curvature ``R_z`` is that of a quartic fit of ``r(z)`` over the contiguous nodes
-  with ``r <= curvature_window r_n``, at its minimum.
+  with ``r <= curvature_window r_n``, at its minimum, and ``z_fit`` is the height of that minimum:
+  a neck height that does not move with the node nearest to the minimum.
 * **Jet base** (upper chain): the lowest point of the chain within ``r_search`` of the axis. ``r_j``
   is its radius and ``z_b`` its height. While the tip on the axis is the lowest point, no jet
   stands and ``r_j = 0``; the jet is born once the tip stands above the base by ``rise_tol``. The
@@ -28,6 +29,23 @@ Definitions, chosen to match those used for other CoMPhy singular-jet calculatio
 The cut (:func:`plan_cut`) replaces the neck nodes narrower than the cut radius by two
 quarter-ellipse caps that meet the axis at right angles. It removes the thin gas thread, which
 becomes liquid, and leaves the two tips on the axis.
+
+**Cavity-wall flux** (:func:`cavity_wall_flux`): along the pre-pinch cavity wall, the product
+``q_u = -r u_r`` of the radius and the radial velocity of the surface, and ``q_t = -R dR/dt`` with
+``dR/dt`` the rate of change of the cavity radius at fixed height. ``q_t`` is the input of the
+jet-base model of Gekle et al. (2009, Phys. Rev. Lett. 102, 034502); the two agree where the wall is
+vertical.
+
+**Gas flux before pinch-off** (:func:`cavity_flux`): the gas in the cavity is taken as
+incompressible and one-dimensional. With no flow through the disk and the cavity wall, the upward
+volume flux through the horizontal section at height ``z`` is
+
+    Q(z) = -pi r_0^2 V + 2 pi int_0^s r (u_z dr - u_r dz)
+
+along the wall from the disk edge (radius ``r_0``, moving down at ``V``) to the point at height
+``z``: the second term is the volume the wall below ``z`` displaces into the gas
+(``u . n_l dA`` with ``n_l`` the normal out of the liquid). Its mean speed is ``u = Q/(pi r^2)``;
+the stagnation height is where ``Q`` changes sign below the neck.
 """
 
 from __future__ import annotations
@@ -78,6 +96,7 @@ class Neck:
     ur_n: float  # radial velocity of the surface at the neck (negative while it closes)
     uz_n: float
     R_z: float  # axial radius of curvature at the neck; NaN when the fit is not possible
+    z_fit: float = float("nan")  # height of the minimum of the fit of R_z; NaN without one
 
 
 def _parabola_vertex(s: np.ndarray, y: np.ndarray) -> tuple[float, float] | None:
@@ -120,16 +139,26 @@ def find_neck(chain: Chain, skip: int = 2, r_max: float = 0.95,
     ur_n = float((1 - frac) * chain.ur[i] + frac * chain.ur[j])
     uz_n = float((1 - frac) * chain.uz[i] + frac * chain.uz[j])
 
-    return Neck(r_n=r_n, z_n=z_n, index=i, ur_n=ur_n, uz_n=uz_n,
-                R_z=_axial_curvature_radius(r, z, i, z_n, curvature_window * r_n))
+    R_z, z_fit = _axial_fit(r, z, i, z_n, curvature_window * r_n)
+    return Neck(r_n=r_n, z_n=z_n, index=i, ur_n=ur_n, uz_n=uz_n, R_z=R_z, z_fit=z_fit)
 
 
 def _axial_curvature_radius(r: np.ndarray, z: np.ndarray, i: int, z_n: float,
                             r_max: float) -> float:
-    """Radius of curvature of ``r(z)`` at the neck from a fit over every contiguous node around
-    node ``i`` with ``r <= r_max``: a quartic about ``z_n`` (a quadratic with fewer than seven
-    nodes), evaluated at the fitted minimum. A node that is not monotone in ``r`` does not end the
-    window. NaN when fewer than five nodes are available or the fit is not convex there."""
+    """Radius of curvature of ``r(z)`` at the neck (:func:`_axial_fit`)."""
+    return _axial_fit(r, z, i, z_n, r_max)[0]
+
+
+def _axial_fit(r: np.ndarray, z: np.ndarray, i: int, z_n: float,
+               r_max: float) -> tuple[float, float]:
+    """``(R_z, z_fit)``: radius of curvature of ``r(z)`` at the neck and the height of the fitted
+    minimum, from a fit over every contiguous node around node ``i`` with ``r <= r_max``: a quartic
+    about ``z_n`` (a quadratic with fewer than seven nodes), evaluated at its lowest stationary
+    point within the window. A node that is not monotone in ``r`` does not end the window. ``R_z``
+    is NaN when fewer than five nodes are available or the fit is not convex there; ``z_fit`` is
+    NaN when fewer than five nodes are available or the fit has no stationary point in the
+    window."""
+    nan = float("nan")
     lo, hi = i, i
     while lo > 0 and r[lo - 1] <= r_max:
         lo -= 1
@@ -137,19 +166,20 @@ def _axial_curvature_radius(r: np.ndarray, z: np.ndarray, i: int, z_n: float,
         hi += 1
     count = hi - lo + 1
     if count < 5:
-        return float("nan")
+        return nan, nan
     dz = z[lo:hi + 1] - z_n
     scale = float(np.max(np.abs(dz)))
     if not scale > 0:
-        return float("nan")
+        return nan, nan
     x = dz / scale
     c = np.polyfit(x, r[lo:hi + 1], 4 if count >= 7 else 2)
     roots = np.roots(np.polyder(c))
     roots = roots[np.isreal(roots)].real
     roots = roots[np.abs(roots) <= 1.0]
     x0 = float(roots[np.argmin(np.polyval(c, roots))]) if len(roots) else 0.0
+    z_fit = float(z_n + x0 * scale) if len(roots) else nan
     curv = float(np.polyval(np.polyder(c, 2), x0)) / scale**2
-    return 1.0 / curv if curv > 0 else float("nan")
+    return (1.0 / curv if curv > 0 else nan), z_fit
 
 
 # ----------------------------------------------------------------------------- post-pinch jets
@@ -215,12 +245,23 @@ def tip_curvature_radius(chain: Chain, nodes: int = 6) -> float:
     return float(1.0 / curv) if curv > 0 else float("inf")
 
 
-def jet_neck(chain: Chain, base_index: int, head_ratio: float = 3.0) -> tuple[float, float] | None:
-    """A neck on the jet between its tip (node 0) and its base: ``(r_neck, r_head)`` or None.
+@dataclass(frozen=True)
+class JetNeck:
+    """The narrowest neck of a jet, on a chain ordered from the tip (node 0) outwards."""
 
-    A neck counts only when the head between it and the tip is at least ``head_ratio`` times
-    wider, which separates a drop about to detach from the taper of a young jet. A node at or
-    across the axis next to the tip (``r <= 0``) is not a neck.
+    index: int  # the neck node
+    r_neck: float
+    z_neck: float
+    r_head: float  # the widest radius between the neck and the tip
+    head_index: int
+
+
+def find_jet_neck(chain: Chain, base_index: int, head_ratio: float = 3.0) -> JetNeck | None:
+    """The narrowest neck on the jet between its tip (node 0) and its base, or None.
+
+    A neck is a local minimum of ``r`` and counts only when the head between it and the tip is at
+    least ``head_ratio`` times wider, which separates a drop about to detach from the taper of a
+    young jet. A node at or across the axis next to the tip (``r <= 0``) is not a neck.
     """
     if base_index < 6:
         return None
@@ -228,10 +269,45 @@ def jet_neck(chain: Chain, base_index: int, head_ratio: float = 3.0) -> tuple[fl
     best = None
     for i in range(2, len(r) - 2):
         if r[i] > 0 and r[i] < r[i - 1] and r[i] <= r[i + 1]:
-            head = float(np.max(r[:i]))
-            if head > 0 and head >= head_ratio * r[i] and (best is None or r[i] < best[0]):
-                best = (float(r[i]), head)
+            h = int(np.argmax(r[:i]))
+            head = float(r[h])
+            if head > 0 and head >= head_ratio * r[i] and (best is None or r[i] < best.r_neck):
+                best = JetNeck(index=i, r_neck=float(r[i]), z_neck=float(chain.z[i]),
+                               r_head=head, head_index=h)
     return best
+
+
+def jet_neck(chain: Chain, base_index: int, head_ratio: float = 3.0) -> tuple[float, float] | None:
+    """``(r_neck, r_head)`` of :func:`find_jet_neck`, or None."""
+    jn = find_jet_neck(chain, base_index, head_ratio)
+    return None if jn is None else (jn.r_neck, jn.r_head)
+
+
+def cavity_wall_flux(chain: Chain, dz_min: float = 0.1) -> dict:
+    """The cavity wall of a pre-pinch chain (disk edge to wall) and its radial flux.
+
+    The wall runs from the disk edge while ``z < 0`` (below the undisturbed surface). Returns lists
+    ``r``, ``z``, ``u_r``, ``u_z``, ``q_u = -r u_r`` and ``q_t = -r (u_r - u_z dr/dz)``: ``q_t`` is
+    ``-R dR/dt`` at fixed height, from the kinematic condition, with the wall slope ``dr/dz`` from
+    the arclength derivatives; it is NaN where the wall is within ``asin(dz_min)`` of horizontal.
+    """
+    above = np.flatnonzero(chain.z >= 0.0)
+    stop = int(above[0]) if len(above) else len(chain)
+    r, z = chain.r[:stop], chain.z[:stop]
+    ur, uz = chain.ur[:stop], chain.uz[:stop]
+    q_u = -r * ur
+    q_t = np.full(len(r), np.nan)
+    if len(r) >= 3:
+        s = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(r), np.diff(z)))])
+        if np.all(np.diff(s) > 0):
+            drds, dzds = np.gradient(r, s), np.gradient(z, s)
+            ok = np.abs(dzds) > dz_min
+            q_t[ok] = -r[ok] * (ur[ok] - uz[ok] * drds[ok] / dzds[ok])
+    def as_list(a):
+        return [float(x) if math.isfinite(x) else None for x in a]
+
+    return {"r": as_list(r), "z": as_list(z), "u_r": as_list(ur), "u_z": as_list(uz),
+            "q_u": as_list(q_u), "q_t": as_list(q_t)}
 
 
 def gauss_disc_points(r_j: float, n: int = 16) -> tuple[np.ndarray, np.ndarray]:
@@ -377,3 +453,123 @@ def plan_cut(r: np.ndarray, z: np.ndarray, neck_index: int, r_cut: float,
                    gas_volume_removed=float(gas),
                    neck=(tuple(float(x) for x in r[lo:hi + 1]),
                          tuple(float(x) for x in z[lo:hi + 1])))
+
+
+# ----------------------------------------------------------------------------- gas flux
+
+
+@dataclass
+class CavityFlux:
+    """The cavity wall from the disk edge to the mouth, with the gas flux through each section.
+
+    ``r``, ``z`` run from the disk edge to the first crossing of the mouth height, which is
+    interpolated and included as the last node; a shallow fold of the free surface next to the
+    edge (``EDGE_DIP``) is left out, so that the wall then starts at the fold's lowest node. ``Q``
+    is the upward volume flux through the horizontal section at each node (module docstring)."""
+
+    r: np.ndarray
+    z: np.ndarray
+    Q: np.ndarray
+    single_valued: bool  # z strictly increasing from the disk edge to the mouth
+    mouth_found: bool
+    # chain nodes past the mouth that lie near the cavity wall (cavity_member) more than
+    # depth_tolerance of the cavity depth below the mouth: another free surface that the position
+    # alone could not tell apart from the cavity wall
+    outer_below_mouth: int
+
+
+# a point of the free surface below the mouth belongs to the cavity wall when it lies within this
+# fraction of the wall radius outside the wall at its height
+CAVITY_MARGIN = 0.25
+# the cavity wall starts after a fold of the free surface within EDGE_DIP_NODES nodes of the disk
+# edge whose height reverses by at most EDGE_DIP
+EDGE_DIP_NODES = 8
+EDGE_DIP = 1e-3
+
+
+def cavity_member(r, z, wall_z, wall_r, mouth_z: float, margin: float = CAVITY_MARGIN):
+    """Whether points ``(r, z)`` belong to the cavity wall ``wall_r(wall_z)`` (``wall_z``
+    increasing from the disk edge to the mouth): between the disk edge and the mouth heights, and
+    no farther from the axis than ``1 + margin`` times the wall radius at their height."""
+    r = np.asarray(r, dtype=float)
+    z = np.asarray(z, dtype=float)
+    inside = (z >= wall_z[0]) & (z < mouth_z)
+    return inside & (r <= (1 + margin) * np.interp(z, wall_z, wall_r))
+
+
+def cavity_flux(chain: Chain, V: float, mouth_z: float = 0.0,
+                depth_tolerance: float = 0.1) -> CavityFlux | None:
+    """Gas flux along the pre-pinch chain (disk edge first) up to the mouth height ``mouth_z``.
+
+    None when the chain does not start below the mouth. The flux uses the trapezoidal rule on the
+    polyline of interface nodes (midside nodes included)."""
+    r, z, ur, uz = chain.r, chain.z, chain.ur, chain.uz
+    if len(r) < 2 or not z[0] < mouth_z:
+        return None
+    above = np.nonzero(z >= mouth_z)[0]
+    mouth_found = len(above) > 0
+    k = int(above[0]) if mouth_found else len(r) - 1
+    rr, zz, uur, uuz = r[:k + 1].copy(), z[:k + 1].copy(), ur[:k + 1].copy(), uz[:k + 1].copy()
+    if mouth_found:
+        # the crossing of the mouth height on the segment (k-1, k)
+        w = (mouth_z - z[k - 1]) / (z[k] - z[k - 1])
+        for a, src in ((rr, r), (uur, ur), (uuz, uz)):
+            a[-1] = src[k - 1] + w * (src[k] - src[k - 1])
+        zz[-1] = mouth_z
+    dr, dz = np.diff(rr), np.diff(zz)
+    rm = 0.5 * (rr[1:] + rr[:-1])
+    urm, uzm = 0.5 * (uur[1:] + uur[:-1]), 0.5 * (uuz[1:] + uuz[:-1])
+    dF = 2 * math.pi * rm * (uzm * dr - urm * dz)
+    Q = -math.pi * rr[0] ** 2 * V + np.concatenate([[0.0], np.cumsum(dF)])
+    # a shallow fold of the free surface where it leaves the pinned edge (nearly horizontally
+    # while the liquid there moves outwards) is left out of the wall, which then starts at the
+    # lowest node of the fold; its displacement stays in the flux
+    bad = np.nonzero(dz <= 0)[0]
+    if len(bad) and bad[-1] < EDGE_DIP_NODES:
+        lead = zz[:bad[-1] + 2]
+        if np.max(np.maximum.accumulate(lead) - lead) <= EDGE_DIP:
+            start = int(bad[-1]) + 1
+            rr, zz, Q, dz = rr[start:], zz[start:], Q[start:], dz[start:]
+    single = bool(np.all(dz > 0))
+    outer = 0
+    if mouth_found and single:
+        rest = slice(k + 1, None)
+        deep = z[rest] < mouth_z - depth_tolerance * (mouth_z - zz[0])
+        outer = int(np.count_nonzero(deep & cavity_member(r[rest], z[rest], zz, rr, mouth_z)))
+    return CavityFlux(r=rr, z=zz, Q=Q, single_valued=single, mouth_found=mouth_found,
+                      outer_below_mouth=outer)
+
+
+def stagnation_height(flux: CavityFlux, z_below: float) -> float:
+    """Highest height below ``z_below`` where the gas flux turns from downwards to upwards, by
+    linear interpolation between nodes (the crossing may lie in the segment that contains
+    ``z_below``); NaN when the flux keeps one sign there."""
+    z, Q = flux.z, flux.Q
+    # the wall rises monotonically, so the crossings are met from the highest down
+    for j in range(len(z) - 1, 0, -1):
+        if z[j - 1] >= z_below:
+            continue
+        if Q[j - 1] < 0 <= Q[j]:
+            zc = float(z[j - 1] + (z[j] - z[j - 1]) * (-Q[j - 1]) / (Q[j] - Q[j - 1]))
+            if zc < z_below:
+                return zc
+    return float("nan")
+
+
+def gas_neck_diagnostics(flux: CavityFlux | None, r_n: float, z_n: float,
+                         sound_speed: float) -> dict:
+    """Gas flux ``Q_neck`` through the neck, its mean speed ``u_gas = Q_neck/(pi r_n^2)``, the
+    Mach number ``|u_gas|/c`` (``c`` in units of the disk speed) and the stagnation height
+    ``z_stag``; NaN where a quantity is not defined."""
+    nan = float("nan")
+    out = {"Q_neck": nan, "u_gas": nan, "mach_neck": nan, "z_stag": nan}
+    if flux is None or not flux.single_valued:
+        return out
+    if math.isfinite(z_n) and flux.z[0] <= z_n <= flux.z[-1]:
+        out["z_stag"] = stagnation_height(flux, z_n)
+        if math.isfinite(r_n) and r_n > 0:
+            q = float(np.interp(z_n, flux.z, flux.Q))
+            out["Q_neck"] = q
+            out["u_gas"] = q / (math.pi * r_n**2)
+            out["mach_neck"] = abs(out["u_gas"]) / sound_speed
+    return out

@@ -82,6 +82,27 @@ def _disk_physics_problems(physics: dict) -> list[str]:
     depth = physics.get("container_depth", 20.0)
     if not _positive(depth) or depth <= 2.0:
         problems.append("physics.container_depth must exceed 2")
+    if physics.get("gas_model", "passive") not in ("passive", "bernoulli1d", "nozzle"):
+        problems.append("physics.gas_model must be 'passive', 'bernoulli1d' or 'nozzle'")
+    ratio = physics.get("gas_density_ratio", 1.2e-3)
+    if not _number(ratio) or not 0 <= ratio < 1:
+        problems.append("physics.gas_density_ratio must be a number in [0, 1)")
+    elif physics.get("gas_model") == "nozzle" and not ratio > 0:
+        problems.append("physics.gas_density_ratio must be positive with the nozzle gas")
+    if not _positive(physics.get("gas_sound_speed", 343.0)):
+        problems.append("physics.gas_sound_speed must be a positive number")
+    mach = physics.get("gas_mach_limit", 0.3)
+    if not _positive(mach) or mach > 1:
+        problems.append("physics.gas_mach_limit must be a number in (0, 1]")
+    if not isinstance(physics.get("gas_unsteady", True), bool):
+        problems.append("physics.gas_unsteady must be true or false")
+    if not _number(physics.get("gas_mouth_z", 0.0)):
+        problems.append("physics.gas_mouth_z must be a number")
+    gamma = physics.get("gas_gamma", 1.4)
+    if not _number(gamma) or not 1 < gamma <= 3:
+        problems.append("physics.gas_gamma must be a number in (1, 3]")
+    if not _positive(physics.get("gas_quasisteady_limit", 1.0)):
+        problems.append("physics.gas_quasisteady_limit must be a positive number")
     return problems
 
 

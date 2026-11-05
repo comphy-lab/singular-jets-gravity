@@ -5,8 +5,8 @@ import unittest
 
 import numpy as np
 
-from gravity_collapse.geometry import (Chain, alpha_from_weber_slope, find_neck, jet_base,
-                                       local_slope, plan_cut)
+from gravity_collapse.geometry import (Chain, alpha_from_weber_slope, cavity_wall_flux, find_neck,
+                                       jet_base, local_slope, plan_cut)
 
 
 def neck_chain(r_n=0.01, R=0.5, z_n=-2.0, n=401):
@@ -152,6 +152,49 @@ class NeckVelocityTests(unittest.TestCase):
             zs = np.interp(neck.z_n, c.z[i - 1:i + 2], s[i - 1:i + 2])
             self.assertAlmostEqual(neck.ur_n, -1.0 - 3.0 * zs, delta=2e-3,
                                    msg=f"left_long={left_long} shift={shift}")
+
+
+class NeckFitTests(unittest.TestCase):
+    """The height of the fitted neck minimum (the fit that gives R_z)."""
+
+    @staticmethod
+    def chain(offset, spacing=4e-3, r_n=0.01, R=0.05, c3=3.0, z0=-2.3):
+        z = (np.arange(-200, 201) + offset) * spacing + z0
+        dz = z - z0
+        r = np.minimum(r_n + dz**2 / (2 * R) + c3 * dz**3, 0.9)
+        return Chain(r[::-1], z[::-1], np.zeros_like(r), np.zeros_like(r))
+
+    def test_the_fit_finds_the_minimum_of_an_asymmetric_neck_between_nodes(self):
+        for offset in (0.0, 0.3, 0.5, 0.8):
+            neck = find_neck(self.chain(offset))
+            with self.subTest(offset=offset):
+                # a cubic profile is within the quartic fit: its minimum is exact
+                self.assertAlmostEqual(neck.z_fit, -2.3, delta=1e-10)
+                if offset not in (0.0, 0.5):
+                    self.assertGreater(abs(neck.z_n + 2.3), 1e-7)  # the 3-node parabola is not
+
+    def test_no_fit_height_without_five_nodes(self):
+        neck = find_neck(self.chain(0.3, spacing=0.05))
+        self.assertTrue(math.isnan(neck.z_fit) and math.isnan(neck.R_z))
+
+
+class CavityWallFluxTests(unittest.TestCase):
+    def test_flux_along_a_sloped_wall_stops_at_the_surface(self):
+        z = np.linspace(-2.0, 0.5, 251)
+        r = 0.5 + 0.2 * z
+        c = Chain(r, z, -np.ones_like(z), np.ones_like(z))
+        q = cavity_wall_flux(c)
+        n = int(np.sum(z < 0))
+        self.assertEqual(len(q["z"]), n)
+        self.assertLess(max(q["z"]), 0.0)
+        np.testing.assert_allclose(q["q_u"], r[:n], rtol=1e-14)
+        # -R dR/dt at fixed height: dR/dt = u_r - u_z dr/dz = -1.2
+        np.testing.assert_allclose(q["q_t"], 1.2 * r[:n], rtol=1e-9)
+
+    def test_no_rate_at_fixed_height_where_the_wall_is_horizontal(self):
+        r = np.linspace(1.0, 2.0, 21)
+        c = Chain(r, np.full(21, -1.0), np.zeros(21), np.ones(21))
+        self.assertTrue(all(v is None for v in cavity_wall_flux(c)["q_t"]))
 
 
 class TipAndJetNeckTests(unittest.TestCase):

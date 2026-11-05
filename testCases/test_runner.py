@@ -195,6 +195,40 @@ class RefusalTests(unittest.TestCase):
                 self.assertFalse(out.exists())
 
 
+class OptionTests(unittest.TestCase):
+    def settings(self, *options):
+        runner = load(RUNNER)
+        return runner.driver_settings(runner.build_parser().parse_args(
+            [str(CASE), "--out", "x", *options]))
+
+    def test_the_liquid_event_switches_reach_the_driver(self) -> None:
+        on = self.settings()
+        self.assertTrue(on.tip_trim and on.sheet_open and on.fold_merge)
+        self.assertEqual((on.trim_cap, on.trim_length, on.trim_clearance), ("radius", 10.0, 0.5))
+        self.assertFalse(on.merge_keep_surface_velocity)
+        off = self.settings("--no-tip-trim", "--no-sheet-open")
+        self.assertFalse(off.tip_trim or off.sheet_open)
+        self.assertTrue(off.fold_merge)
+        rule = self.settings("--trim-cap", "neck", "--trim-clearance", "1.0",
+                             "--merge-keep-surface-velocity")
+        self.assertEqual((rule.trim_cap, rule.trim_clearance), ("neck", 1.0))
+        self.assertTrue(rule.merge_keep_surface_velocity)
+        self.assertEqual(rule.trim_length, 0.0)  # no length rule with the neck cut
+        self.assertEqual(self.settings("--trim-length", "0").trim_length, 0.0)
+
+    def test_without_merging_no_sheet_is_opened(self) -> None:
+        s = self.settings("--no-fold-merge")
+        self.assertFalse(s.fold_merge or s.sheet_open)
+        self.assertFalse(s.__dict__["sheet_open"])  # as recorded in parameters.json
+
+    def test_invalid_trim_options_are_refused(self) -> None:
+        runner = load(RUNNER)
+        for option in (["--trim-length", "-1"], ["--trim-clearance", "nan"]):
+            with self.subTest(option=option):
+                args = runner.build_parser().parse_args([str(CASE), "--out", "x", *option])
+                self.assertTrue(runner.option_problems(args))
+
+
 class RunScriptTests(unittest.TestCase):
     def test_every_run_script_parses_against_its_runner(self) -> None:
         scripts = sorted(path for folder in SCRIPT_FOLDERS for path in (ROOT / folder).rglob("run_*.sh"))

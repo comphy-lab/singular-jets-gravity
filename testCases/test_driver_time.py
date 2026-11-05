@@ -632,9 +632,9 @@ class MeasureFloorTests(DriverHarness):
         m = self.measure(1e-6, **common)
         self.assertAlmostEqual(m["ell"], 1e-6, delta=1e-12)
 
-    def test_a_jet_neck_below_the_floor_stops_the_run(self):
+    def test_without_trimming_a_jet_neck_below_the_floor_stops_the_run(self):
         pb = FakeMeasureProblem(1e-6)
-        drv, _ = self.driver(pb, r_cut=1.25e-6, h_floor=1e-8)
+        drv, _ = self.driver(pb, r_cut=1.25e-6, h_floor=1e-8, tip_trim=False)
         drv.state.phase, drv.state.cut_offset, drv.state.cut_internal = "post", 5.5, 0.0
         m = drv.measure()
         m["fold_score"] = math.inf
