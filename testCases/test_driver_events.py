@@ -625,7 +625,8 @@ class TrimmedTipTests(EventHarness):
         lines = (out / "collapse.txt").read_text().splitlines()
         names = lines[0][2:].split("\t")
         rec = dict(zip(names, lines[-1].split("\t")))
-        self.assertEqual(names[-3:], ["trims_up", "trims_down", "z_tipd_ballistic"])
+        self.assertEqual(names[-8:], ["trims_up", "trims_down", "z_tipd_ballistic", "pit_score",
+                                      "pits", "axis_margin", "disk_trims", "removed_tips_at_disk"])
         self.assertEqual((rec["trims"], rec["trims_up"], rec["trims_down"]), ("1", "0", "1"))
         self.assertEqual(float(rec["z_tipd_ballistic"]), m["z_tipd"])
 

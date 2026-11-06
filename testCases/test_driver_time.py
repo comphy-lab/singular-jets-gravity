@@ -571,8 +571,9 @@ class PostCutScaleTests(unittest.TestCase):
 
 def parabola(tip_z, radius, sign, r_out, n=60):
     """A free-surface chain from its tip on the axis outwards, ``z = tip_z + sign r^2/(2 radius)``
-    near the tip (curvature radius ``radius``), then flat."""
-    r = np.concatenate([np.linspace(0.0, 4 * radius, 9), np.linspace(5 * radius, r_out, n)])
+    near the tip (curvature radius ``radius``), then flat, its node spacing growing geometrically
+    (so that, read as quadratic elements, no edge bulges across the axis)."""
+    r = np.concatenate([np.linspace(0.0, 4 * radius, 9), np.geomspace(5 * radius, r_out, n)])
     z = tip_z + sign * np.minimum(r, 4 * radius) ** 2 / (2 * radius)
     return Chain(r, z, np.zeros_like(r), np.zeros_like(r))
 

@@ -498,7 +498,9 @@ class DiskCavityProblem(Problem):
 
     def still_liquid_in(self, loop, keep_surface: bool = False) -> int:
         """Set the velocity of the nodes inside the closed polygon ``loop`` (a merged gas pocket,
-        now liquid) to zero; returns the number of nodes changed.
+        now liquid) to zero; returns the number of nodes changed. The polygon of a merged pocket
+        never includes a jet tip, so it has no edge on the axis; for a closed pit, whose polygon
+        has one, see :meth:`still_pit_liquid`.
 
         Without ``keep_surface`` (the default) every node the inside test places in the polygon is
         set to rest. With it the free-surface nodes keep their velocity: the new surface spanning
@@ -514,6 +516,29 @@ class DiskCavityProblem(Problem):
         mask = inside_loop(np.asarray(loop), pts)
         if keep_surface:
             mask &= ~boundary_mask(bulk, pts, "interface")
+        for k in np.flatnonzero(mask):
+            nodes[k].set_value(iu, 0.0)
+            nodes[k].set_value(iv, 0.0)
+        return int(mask.sum())
+
+    def still_pit_liquid(self, plan, tol: float) -> int:
+        """Set the velocity of the new liquid of a closed pit (the plan of
+        :func:`~gravity_collapse.liquidevents.plan_pit_closure`) to zero; returns the number of
+        nodes changed.
+
+        The nodes are those of :func:`~gravity_collapse.liquidevents.pit_liquid_nodes`: inside the
+        pit polygon, and on the part of its boundary that was gas, the axis between the old tip
+        and the new one (the new tip included) and the cap, within ``tol``. Unlike a merged
+        pocket (:meth:`still_liquid_in`), the pit polygon has an edge on the axis, which a strict
+        inside test leaves out."""
+        from .liquidevents import pit_liquid_nodes
+        bulk = self.get_mesh("liquid")
+        idx = bulk.get_nodal_field_indices()
+        iu, iv = idx["velocity_x"], idx["velocity_y"]
+        nodes = list(bulk.nodes())
+        pts = np.array([(n.x(0), n.x(1)) for n in nodes])
+        mask = pit_liquid_nodes(plan, pts, boundary_mask(bulk, pts, "axis"),
+                                boundary_mask(bulk, pts, "interface"), tol)
         for k in np.flatnonzero(mask):
             nodes[k].set_value(iu, 0.0)
             nodes[k].set_value(iv, 0.0)

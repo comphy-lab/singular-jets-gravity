@@ -47,7 +47,9 @@ STOP_STATUSES = ("reached_stop",)
 # the gas models: with the bernoulli1d gas the Mach number at the neck beyond which an
 # incompressible gas is not a model of air, with the nozzle gas the ratio of the acoustic time to
 # the closing time of the neck beyond which a quasi-steady nozzle is not a model of the gas flow,
-# and the sonic mass flux of a section that the nozzle law cannot choke
+# and the sonic mass flux of a section that the nozzle law cannot choke. The axis guard
+# (axis-crossing: the free surface across the axis, which no pit closure removed) is a failure of
+# the method, not a declared stop
 DECLARED_STOPS = frozenset({"end-time", "post-cut-end", "pinch-off-approach",
                             "downward-jet-at-disk", "self-contact-approach", "jet-neck-approach",
                             "precision-limit", "gas-mach-limit", "gas-quasi-steady-limit",
@@ -113,6 +115,39 @@ def build_parser() -> argparse.ArgumentParser:
                              "this many base radii (at least the post-pinch floor)")
     parser.add_argument("--no-sheet-open", action="store_true",
                         help="stop at a closing liquid sheet instead of opening it")
+    parser.add_argument("--no-tip-pit", action="store_true",
+                        help="leave a pit at a jet tip instead of closing it. A pit is found by "
+                             "joining each chain to its mirror image through its tip on the axis: "
+                             "a node closer to the axis than a quarter of its arclength from the "
+                             "tip, within two element lengths of its image (the fold criterion), "
+                             "marks a wall closing onto the axis. By default the pit is closed at "
+                             "the farthest such node short of the pit's rim (or, when that node "
+                             "lies on or across the axis, at the first node beyond it off the "
+                             "axis) by a cap meeting the axis at right angles, and the region the "
+                             "cap encloses with the old surface becomes liquid, its mesh nodes, on "
+                             "the axis and the cap included, at rest (a regularisation of the jet "
+                             "tip; for a pit narrower than an element this mainly re-meshes the "
+                             "tip element). A free-surface node, or the innermost point of a "
+                             "quadratic free-surface edge, more than 0.01 local element lengths "
+                             "across the axis stops the run (axis-crossing, a failure), unless "
+                             "every such point lies in a pit that is then closed (pits at both "
+                             "tips together, in one rebuild, or neither)")
+    parser.add_argument("--disk-contact", choices=("stop", "trim"), default="stop",
+                        help="stop: end the run when the downward jet, or the free-flight estimate "
+                             "of a tip trimmed from it, comes within 0.02 of the disk; trim: trim "
+                             "the downward jet whenever its tip comes within the disk clearance of "
+                             "the disk, at the first node at least the clearance plus the trim "
+                             "radius above the disk where the jet is at least the trim radius "
+                             "wide, and record each removed tip reaching the disk instead of "
+                             "stopping (the impact of that liquid on the disk is not represented; "
+                             "needs trimming, so not with --no-tip-trim)")
+    parser.add_argument("--disk-clearance", type=float, default=0.1,
+                        help="with --disk-contact trim, the disk clearance is the larger of this "
+                             "(in disk radii, above 0.02) and --disk-clearance-bases downward "
+                             "base radii")
+    parser.add_argument("--disk-clearance-bases", type=float, default=2.0,
+                        help="with --disk-contact trim, the disk clearance in downward jet-base "
+                             "radii (see --disk-clearance)")
     parser.add_argument("--h-interface", type=float, default=0.025)
     parser.add_argument("--h-edge", type=float, default=0.004)
     parser.add_argument("--h-max", type=float, default=0.8)
@@ -157,10 +192,16 @@ def option_problems(args: argparse.Namespace) -> list[str]:
         problems.append("--r-cut must be finite and non-negative")
     elif args.r_cut >= args.focus_start:
         problems.append("--r-cut must be below --focus-start")
-    for name in ("trim_length", "trim_clearance"):
+    for name in ("trim_length", "trim_clearance", "disk_clearance", "disk_clearance_bases"):
         value = getattr(args, name)
         if not math.isfinite(value) or value < 0:
             problems.append(f"--{name.replace('_', '-')} must be finite and non-negative")
+    if args.disk_contact == "trim" and args.no_tip_trim:
+        problems.append("--disk-contact trim trims the downward jet and cannot be combined with "
+                        "--no-tip-trim")
+    if args.disk_contact == "trim" and not args.disk_clearance > 0.02:
+        problems.append("--disk-clearance must exceed 0.02, the stop distance at the disk, with "
+                        "--disk-contact trim")
     if args.max_wall_s is not None and (not math.isfinite(args.max_wall_s) or args.max_wall_s <= 0):
         problems.append("--max-wall-s must be finite and positive")
     return problems
@@ -216,7 +257,9 @@ def driver_settings(args: argparse.Namespace):
         merge_keep_surface_velocity=args.merge_keep_surface_velocity,
         tip_trim=not args.no_tip_trim, trim_cap=args.trim_cap,
         trim_length=args.trim_length, trim_clearance=args.trim_clearance,
-        sheet_open=not args.no_sheet_open,
+        sheet_open=not args.no_sheet_open, tip_pit=not args.no_tip_pit,
+        disk_contact=args.disk_contact, disk_clearance=args.disk_clearance,
+        disk_clearance_bases=args.disk_clearance_bases,
         elements_per_scale=args.elements_per_scale, h_floor=args.h_floor,
         post_scale_floor=args.post_scale_floor, focus_start=args.focus_start,
         courant=args.courant, dt_max=args.dt_max,

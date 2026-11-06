@@ -17,6 +17,16 @@ integrated from the fields before the rebuild (:func:`region_samples`).
   in the old liquid is checked against the fields by the caller.
 * **Thin segment** (:func:`jet_thin_segment`): the stretch of a jet next to its base that is
   narrower than a given radius, with its arclength and the first node beyond it towards the base.
+* **Disk cut** (:func:`disk_cut_index`): the node of a downward jet where a trim keeps the jet
+  clear of the disk: the first node from the tip at least a given height above the disk where the
+  jet is at least a given radius wide.
+* **Pit closure** (:func:`plan_pit_closure`): a tip whose wall closes onto the axis (a pit or
+  slit on the axis, found by :func:`~gravity_collapse.selfcontact.axis_fold`) is closed at the
+  contact node: the chain from the tip to that node is removed and the radius cap of the trim,
+  tangent to the pit's wall and as wide as the node's radius, joins the node to the axis, turned
+  towards the bottom of the pit. Unlike a trim, the region it encloses is the pit's gas, which
+  becomes liquid; the mesh nodes of that new liquid, those on its axis edge and on the cap
+  included, are selected by :func:`pit_liquid_nodes`.
 * **Opening** (:func:`plan_opening`): two nodes of one chain that are close in space, far apart
   along the curve and separated by liquid bound a thin liquid tongue (in three dimensions an
   annular sheet). The tongue is cut where its two faces are closest: the nodes near that point and
@@ -216,6 +226,86 @@ def trim_cut_index(r, start: int, base_index: int, radius: float) -> int | None:
     k0, b = max(int(start), 1), min(int(base_index), len(r) - 2)
     idx = np.flatnonzero(r[k0:b + 1] >= radius)
     return int(k0 + idx[0]) if len(idx) else None
+
+
+def disk_cut_index(r, z, z_disk: float, height: float, base_index: int,
+                   radius: float) -> int | None:
+    """The first node of a downward jet, from its tip towards the base node ``base_index`` (on a
+    chain ordered from the tip), that lies at least ``height`` above the disk at ``z_disk`` and
+    where the jet is at least ``radius`` wide; None if there is none."""
+    r = np.asarray(r, dtype=float)
+    z = np.asarray(z, dtype=float)
+    b = min(int(base_index), len(r) - 2)
+    if b < 1:
+        return None
+    idx = np.flatnonzero((z[1:b + 1] - z_disk >= height) & (r[1:b + 1] >= radius))
+    return int(1 + idx[0]) if len(idx) else None
+
+
+def plan_pit_closure(r, z, contact: int, upward: bool, spacing: float) -> TrimPlan:
+    """Close a pit at the tip of a jet whose wall closes onto the axis at the node ``contact`` of
+    its chain ``r, z``, ordered from the tip (node 0, on the axis) outwards; ``upward`` for a jet
+    pointing to ``+z``.
+
+    The axis counterpart of joining a closing gas fold: the nodes from the tip to the contact are
+    removed, and the contact node is joined to the axis by the radius cap of :func:`plan_trim`,
+    turned towards the bottom of the pit: a cubic tangent at the node to the old surface running
+    down the pit's wall, as wide as the node's radius, meeting the axis at right angles. Its
+    height is the node's radius, but at most a quarter of the rise of the wall from the previous
+    node to the contact (and half the depth of the contact above the tip): the cubic's control
+    points then lie on the gas side of that last segment of the wall and above the rest of it, so
+    that the cap never cuts through the liquid. The new tip lies just below the contact (above it
+    for a downward jet), and the pit's gas below the contact is enclosed by ``drop``, whose
+    revolved volume is ``drop_volume``. Removed nodes across the axis (``r < 0``) are taken on
+    it, so that ``drop`` is the pit's part in the meridional half-plane. Raises ``ValueError``
+    when the tip does not lie below the contact (above it for a downward jet), i.e. there is no
+    pit, when the wall does not rise from the previous node to the contact, or as
+    :func:`plan_trim` does."""
+    r = np.array(r, dtype=float)
+    z = np.asarray(z, dtype=float)
+    k = int(contact)
+    if not 0 < k < len(z) - 1:
+        raise ValueError("the contact node must be an interior node")
+    sgn = 1.0 if upward else -1.0
+    if not sgn * (float(z[k]) - float(z[0])) > 0:
+        raise ValueError("the tip does not lie below the contact (above it for a downward jet): "
+                         "there is no pit")
+    rise = sgn * (float(z[k]) - float(z[k - 1]))
+    if not rise > 0:
+        raise ValueError("the wall of the pit does not rise to the contact")
+    r[:k] = np.maximum(r[:k], 0.0)
+    return plan_trim(r, z, k, upward=not upward, spacing=spacing,
+                     cap_radius=min(float(r[k]), 0.25 * rise))
+
+
+def pit_liquid_nodes(plan: TrimPlan, pts, on_axis, on_surface, tol: float) -> np.ndarray:
+    """Which of the mesh nodes ``pts`` (``(m, 2)``), on the mesh rebuilt with a pit closure
+    ``plan`` (:func:`plan_pit_closure`), lie in the pit's new liquid: the closed pit polygon
+    ``plan.drop`` without the old surface on its boundary.
+
+    These are the nodes strictly inside the polygon, the nodes on the axis (``on_axis``) beyond
+    the old tip, from it towards the new tip and up to the new tip (within ``tol``), and the
+    free-surface nodes (``on_surface``) within ``tol`` of the cap (the contact node and the cap's
+    points) that lie nearer to it than to the kept surface beyond the contact. The axis edge of the
+    polygon lies on its bounding box and the cap on its boundary, where :func:`~gravity_collapse.
+    selfcontact.inside_loop` (strict) leaves them out; the old tip and the contact, on the old
+    surface, are not included."""
+    P = np.asarray(pts, dtype=float).reshape(-1, 2)
+    mask = inside_loop(np.asarray(plan.drop), P)
+    if not len(P):
+        return mask
+    z_old, z_new = float(plan.z_tip_old), float(plan.z_tip_new)
+    sgn = 1.0 if z_new > z_old else -1.0
+    axis = (np.asarray(on_axis, dtype=bool) & (np.abs(P[:, 0]) <= tol)
+            & (sgn * (P[:, 1] - z_old) > 0) & (sgn * (P[:, 1] - z_new) <= tol))
+    cap = np.vstack([[plan.splice], np.asarray(plan.cap, dtype=float).reshape(-1, 2)])
+    kept = np.asarray(plan.chain[len(plan.cap):], dtype=float).reshape(-1, 2)
+    surface = np.asarray(on_surface, dtype=bool).copy()
+    if surface.any():
+        d_cap = polyline_distance(P[surface], cap)
+        d_kept = polyline_distance(P[surface], kept)
+        surface[surface] = (d_cap <= tol) & (d_cap < d_kept)
+    return mask | axis | surface
 
 
 def plan_trim(r, z, cut_index: int, upward: bool, spacing: float,

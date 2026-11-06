@@ -6,6 +6,10 @@ cut this is, for example, the collapsing cavity wall closing onto the flank of a
 traps a ring of gas. :func:`plan_merge` joins the two sides of such a fold and removes the trapped
 gas, as the cut does for the gas thread at pinch-off.
 
+A **fold across the axis** (:func:`axis_fold`) is the same criterion applied to a node of a chain
+and the mirror image of a node of that chain through its tip on the axis: a pit at a jet tip whose
+wall closes onto the axis, which a single chain in ``r >= 0`` never shows as a fold.
+
 A rebuilt geometry whose spline control polygon crosses itself cannot be meshed (the mesh generator
 otherwise retries indefinitely); :func:`check_simple` refuses it with its location.
 """
@@ -37,26 +41,20 @@ class Fold:
 NO_FOLD = Fold(math.inf, math.nan, math.nan, math.nan, math.nan)
 
 
-def fold_gap(r, z, r_max: float, ratio: float = 4.0, search_elements: float = 6.0) -> Fold:
-    """The closing fold among nodes with ``r <= r_max`` whose gap is smallest in element lengths.
-
-    Each node searches ``search_elements`` times its local spacing (the node spacing of the
-    quadratic elements, so half an element). The score of a pair is ``D / (spacing_i + spacing_j)``,
-    i.e. the gap in element lengths.
-    """
-    P = np.column_stack([np.asarray(r, float), np.asarray(z, float)])
-    if len(P) < 5:
-        return NO_FOLD
+def _fold_pairs(P: np.ndarray, sel: np.ndarray, ratio: float, search_elements: float,
+                across: int | None = None):
+    """Every closing pair ``i < j`` among the nodes ``sel`` of the polyline ``P``: distance ``D``
+    with ``ratio D`` below their arclength separation, each node searching ``search_elements``
+    times its local spacing. With ``across`` only pairs with ``i < across <= j`` count. Returns
+    ``(i, j, D, score, s)``, the pairs in the order they are found, with the score
+    ``D / (spacing_i + spacing_j)`` and the arclength ``s`` of every node."""
     ds = np.hypot(*np.diff(P, axis=0).T)
     s = np.concatenate([[0.0], np.cumsum(ds)])
     spacing = np.empty(len(P))
     spacing[0], spacing[-1] = ds[0], ds[-1]
     spacing[1:-1] = 0.5 * (ds[:-1] + ds[1:])
-    sel = np.flatnonzero(P[:, 0] <= r_max)
-    if len(sel) < 5:
-        return NO_FOLD
     tree = cKDTree(P[sel])
-    best, pair = math.inf, None
+    found = []
     for start in range(0, len(sel), 256):
         nodes = sel[start:start + 256]
         neigh = tree.query_ball_point(P[nodes], search_elements * spacing[nodes])
@@ -68,20 +66,99 @@ def fold_gap(r, z, r_max: float, ratio: float = 4.0, search_elements: float = 6.
         # keep it from both and order it, so the result does not depend on chain orientation
         keep = i != j
         i, j = np.minimum(i[keep], j[keep]), np.maximum(i[keep], j[keep])
+        if across is not None:
+            side = (i < across) & (j >= across)
+            i, j = i[side], j[side]
         D = np.hypot(*(P[i] - P[j]).T)
         A = np.abs(s[i] - s[j])
         fold = ratio * D < A
-        if not fold.any():
-            continue
-        score = D / (spacing[i] + spacing[j])
-        k = np.flatnonzero(fold)[np.argmin(score[fold])]
-        if score[k] < best:
-            best, pair = float(score[k]), (int(i[k]), int(j[k]))
-    if pair is None:
+        if fold.any():
+            found.append((i[fold], j[fold], D[fold], D[fold] / (spacing[i[fold]] + spacing[j[fold]])))
+    if not found:
+        empty = np.empty(0, dtype=int)
+        return empty, empty, np.empty(0), np.empty(0), s
+    return (*(np.concatenate([f[k] for f in found]) for k in range(4)), s)
+
+
+def fold_gap(r, z, r_max: float, ratio: float = 4.0, search_elements: float = 6.0) -> Fold:
+    """The closing fold among nodes with ``r <= r_max`` whose gap is smallest in element lengths.
+
+    Each node searches ``search_elements`` times its local spacing (the node spacing of the
+    quadratic elements, so half an element). The score of a pair is ``D / (spacing_i + spacing_j)``,
+    i.e. the gap in element lengths.
+    """
+    P = np.column_stack([np.asarray(r, float), np.asarray(z, float)])
+    if len(P) < 5:
         return NO_FOLD
-    i, j = pair
-    return Fold(best, float(np.hypot(*(P[i] - P[j]))), float(0.5 * (P[i, 0] + P[j, 0])),
-                float(0.5 * (P[i, 1] + P[j, 1])), float(abs(s[i] - s[j])), int(i), int(j))
+    sel = np.flatnonzero(P[:, 0] <= r_max)
+    if len(sel) < 5:
+        return NO_FOLD
+    i, j, D, score, s = _fold_pairs(P, sel, ratio, search_elements)
+    if not len(score):
+        return NO_FOLD
+    k = int(np.argmin(score))
+    i, j = int(i[k]), int(j[k])
+    return Fold(float(score[k]), float(np.hypot(*(P[i] - P[j]))), float(0.5 * (P[i, 0] + P[j, 0])),
+                float(0.5 * (P[i, 1] + P[j, 1])), float(abs(s[i] - s[j])), i, j)
+
+
+@dataclass(frozen=True)
+class AxisFold:
+    """A fold across the axis at a tip: a node of a chain and the mirror image of a node of the
+    same chain, which is ordered from its tip on the axis (node 0) outwards."""
+
+    score: float  # gap in element lengths; inf without a fold
+    gap: float  # distance between the node and the mirror image
+    i: int = -1  # the node whose mirror image forms the pair
+    j: int = -1  # the other node of the pair
+    contact: int = -1  # the farthest node, along the chain, of every pair scoring below ``stop``
+    r: float = math.nan  # midpoint of the pair (on the axis for a symmetric pair)
+    z: float = math.nan
+
+
+NO_AXIS_FOLD = AxisFold(math.inf, math.nan)
+
+
+def axis_fold(r, z, r_max: float, stop: float = math.inf, upward: bool = True,
+              ratio: float = 4.0, search_elements: float = 6.0) -> AxisFold:
+    """The closing fold across the axis at the tip of a chain ordered from its tip on the axis.
+
+    The wall of a pit at the tip rises from the tip (node 0) to the pit's rim: the nodes from the
+    tip up to the first local maximum of the height along the chain (of the depth with
+    ``upward`` False, for a downward jet), and no farther than the first node beyond ``r_max``,
+    are joined to their mirror image through the tip, the points ``(-r, z)`` in reverse order
+    followed by ``(r, z)``. The closing pairs of :func:`fold_gap` (``ratio`` times the gap below
+    the arclength between them, the score the gap in element lengths) are sought among pairs of a
+    mirrored node and a node of the chain. For a node and its own image the condition reads
+    ``r < s/4`` with ``s`` the arclength from the tip, and the score is ``r`` over the local node
+    spacing: a wall that closes onto the axis (a pit or slit at the tip) has such pairs, whereas a
+    tip whose height falls from the axis outwards (rounded, flat or pointed, a cap of a trim or of
+    the cut) has no wall to mirror, and the jet below it, however thin, is never compared with its
+    image. ``contact`` is the farthest node along the chain taking part in any pair that scores
+    below ``stop``, which bounds the part of the chain closing onto the axis."""
+    r = np.asarray(r, float)
+    z = np.asarray(z, float)
+    beyond = np.flatnonzero(r > r_max)
+    K = int(beyond[0]) - 1 if len(beyond) else len(r) - 1
+    if K < 2:
+        return NO_AXIS_FOLD
+    height = z if upward else -z
+    falls = np.flatnonzero(height[1:K + 1] <= height[:K])
+    if len(falls):
+        K = int(falls[0])  # the rim: the last node before the height first stops rising
+    if K < 2:
+        return NO_AXIS_FOLD
+    P = np.column_stack([np.concatenate([-r[K:0:-1], r[:K + 1]]),
+                         np.concatenate([z[K:0:-1], z[:K + 1]])])
+    i, j, D, score, _ = _fold_pairs(P, np.arange(len(P)), ratio, search_elements, across=K)
+    if not len(score):
+        return NO_AXIS_FOLD
+    k = int(np.argmin(score))
+    below = score < stop
+    contact = int(max(np.max(K - i[below]), np.max(j[below] - K))) if below.any() else -1
+    a, b = int(i[k]), int(j[k])
+    return AxisFold(float(score[k]), float(D[k]), K - a, b - K, contact,
+                    float(0.5 * (P[a, 0] + P[b, 0])), float(0.5 * (P[a, 1] + P[b, 1])))
 
 
 @dataclass(frozen=True)

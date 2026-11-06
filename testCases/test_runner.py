@@ -228,6 +228,33 @@ class OptionTests(unittest.TestCase):
                 args = runner.build_parser().parse_args([str(CASE), "--out", "x", *option])
                 self.assertTrue(runner.option_problems(args))
 
+    def test_the_pit_and_disk_options_reach_the_driver(self) -> None:
+        on = self.settings()
+        self.assertTrue(on.tip_pit)
+        self.assertEqual((on.disk_contact, on.disk_clearance, on.disk_clearance_bases),
+                         ("stop", 0.1, 2.0))
+        self.assertEqual(on.axis_tolerance, 0.01)
+        off = self.settings("--no-tip-pit", "--disk-contact", "trim", "--disk-clearance", "0.2",
+                            "--disk-clearance-bases", "4")
+        self.assertFalse(off.tip_pit)
+        self.assertEqual((off.disk_contact, off.disk_clearance, off.disk_clearance_bases),
+                         ("trim", 0.2, 4.0))
+
+    def test_invalid_disk_options_are_refused(self) -> None:
+        runner = load(RUNNER)
+        parse = runner.build_parser().parse_args
+        for option in (["--disk-clearance", "-1"], ["--disk-clearance-bases", "nan"],
+                       ["--disk-contact", "trim", "--disk-clearance", "0.02"],
+                       ["--disk-contact", "trim", "--no-tip-trim"]):
+            with self.subTest(option=option):
+                self.assertTrue(runner.option_problems(parse([str(CASE), "--out", "x", *option])))
+        self.assertFalse(runner.option_problems(parse([str(CASE), "--out", "x",
+                                                        "--disk-clearance", "0.02"])))
+        self.assertFalse(runner.option_problems(parse([str(CASE), "--out", "x",
+                                                        "--no-tip-trim"])))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parse([str(CASE), "--out", "x", "--disk-contact", "bounce"])
+
 
 class RunScriptTests(unittest.TestCase):
     def test_every_run_script_parses_against_its_runner(self) -> None:

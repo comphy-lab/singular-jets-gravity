@@ -79,11 +79,43 @@ declared number of elements; a neck whose cut is refused is cut at its own node 
 made near the jet base. A neck that cannot be trimmed stops the run only where the run would have
 stopped without trimming. After a trim, the recorded tip position and speed are those of the
 trimmed jet, and running counts of each jet's trims mark these records. Each tip removed from the
-downward jet is carried on in free flight from its state at the trim, and the run stops when the
-lower of the downward tip and that estimate comes close to the disk, so trimming does not delay
-this stop. The removed gas and liquid volumes, the sampled axial momentum and
-kinetic energy of the removed liquid, the jet-base radius and height, and the budgets on both
-sides of every cut, merge, opening and trim are recorded.
+downward jet is carried on in free flight from its state at the trim, and by default the run
+stops when the lower of the downward tip and that estimate comes within 0.02 disk radii of the
+disk, so trimming does not delay this stop. Optionally, a declared simplification for following
+the jet bases further, the downward jet is instead trimmed whenever its tip comes within a disk
+clearance of the disk, the larger of 0.1 disk radii and two downward jet-base radii by default:
+it is cut, as above, at the first node where it is at least the trim radius wide and which lies
+at least the clearance plus the trim radius above the disk, so that the new tip clears the disk by
+at least the clearance. Every removed tip is then carried on in free flight until it reaches the
+disk, where it is recorded instead of stopping the run. The impact of the downward jet's liquid
+on the disk is not represented, and the upward jet is not affected.
+
+A pit at a jet tip whose wall closes onto the axis cannot be followed past the contact on the
+meridional mesh: beyond it, liquid would lie at negative radius. It is found by joining each
+free-surface chain, from its tip on the axis to the rim of
+the pit, to its mirror image through the tip and applying the fold criterion to a node and a
+mirrored node: a node closer to the axis than a quarter of its arclength from the tip, within two
+element lengths of its image. A tip whose height falls away from the axis, rounded, flat or
+pointed, including the caps of a trim and of the cut, has no such pair. The pit is closed, a
+declared regularisation of the jet tip, as a closing gas fold is joined: the surface from the tip
+to the contact node is replaced by a cap that meets the axis at right angles, and the region the
+cap encloses with the old surface becomes liquid, its mesh nodes at rest, including those on the
+axis between the old and the new tip and on the cap. That region is bounded by the polyline
+through the surface nodes, whereas the liquid is bounded by the curved edges of the quadratic
+elements, so for a pit narrower than an element much of it can already be liquid and the closure
+mainly re-meshes the tip element. Its revolved volume and its sampled gas and
+liquid volumes, the budgets on both sides and the transfer error of the rebuild are recorded,
+and the history restarts impulsively. The dynamics of the jet tips, which the closures and trims
+regularise, lie outside the comparisons the solver is built for. A free-surface node, or the
+innermost point of a quadratic free-surface edge, more than a hundredth of the local element
+length across the axis stops the run (`axis-crossing`, a failure rather than a declared stop)
+from the state in which it is found, unless every such point lies in a pit that is then closed:
+the axisymmetric weight of liquid across the axis is negative. Pits at both tips that hold such
+points are closed together in one rebuild, and when either closure is refused neither is made,
+so no mesh is built from a surface across the axis. The removed gas and liquid volumes,
+the sampled axial momentum and kinetic energy of the removed liquid, the jet-base radius and
+height, and the budgets on both sides of every cut, merge, opening, trim and pit closure are
+recorded.
 
 Across a mesh rebuild, the free-surface data are transferred through an absolute arclength
 chart: each new free-surface node reads the old surface at its orthogonal projection, so a change

@@ -961,8 +961,12 @@ class DriverGasTests(unittest.TestCase):
 
     def test_an_undefined_cavity_stops_the_air_run(self):
         pb = FakeGasProblem()
-        pb.chain.z[-5:] = -0.6  # the outer surface deep below the mouth, at the cavity wall
-        pb.chain.r[-5:] = np.linspace(0.35, 0.4, 5)
+        # the outer surface deep below the mouth, at the cavity wall; the node before it halfway,
+        # so that no quadratic edge of the chain bulges across the axis
+        c = pb.chain
+        c.z[-4:] = -0.6
+        c.r[-4:] = np.linspace(0.35, 0.4, 4)
+        c.r[-5], c.z[-5] = 0.5 * (c.r[-6] + 0.35), 0.5 * (c.z[-6] - 0.6)
         drv, _ = self.driver(pb)
         self.assertEqual(drv._stop(drv.measure())["reason"], "gas-cavity-undefined")
 

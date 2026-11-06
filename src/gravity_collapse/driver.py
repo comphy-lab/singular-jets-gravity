@@ -49,7 +49,13 @@ back. Then come the powers of the disk and of the surface tension at its edge (`
 (:func:`~gravity_collapse.geometry.find_neck`), the running counts of trims and sheet openings,
 the running counts of the trims of the upward and of the downward jet (``trims_up``,
 ``trims_down``) and the free-flight height of the removed downward tips (``z_tipd_ballistic``; see
-jet trimming below).
+jet trimming below), the smaller score of the folds across the axis at the two tips
+(``pit_score``) and the running count of closed pits (``pits``; see pits at the jet tips below),
+the smallest ratio of the radius of a free-surface node, or of the innermost point of a quadratic
+free-surface edge, to the local element length (``axis_margin``; see the axis guard below), and
+the running counts of the trims of the downward jet at the disk and of the removed downward tips
+that reached the disk (``disk_trims``, ``removed_tips_at_disk``; see the downward jet at the disk
+below).
 
 The cut record ``cut_diagnostics.json`` also holds, along the cavity wall just before the cut,
 ``q_u = -r u_r`` and ``q_t = -R dR/dt`` at fixed height
@@ -142,9 +148,70 @@ trimmed tip. The downward tip removed by each trim is carried on in free flight 
 ``s`` since the trim (an estimate: it ignores the capillary retraction and the deceleration of the
 removed liquid), and ``z_tipd_ballistic`` is the lowest of these heights. The stop at the disk
 (``downward-jet-at-disk``) takes the lower of the downward tip and that estimate, so trimming the
-downward jet does not move the stop to a later time. A removed tip that lies behind another and
-moves no faster can never lead and is not kept. A state written before these records existed
-restarts with none.
+downward jet does not move the stop to a later time. With ``disk_contact = "stop"`` a removed tip
+that lies behind another and moves no faster can never lead and is not kept. A state written
+before these records existed restarts with none.
+
+The downward jet at the disk (``disk_contact``). With ``"stop"`` (the default) the stop at the disk
+above ends the run. With ``"trim"``, a declared simplification for following the jet bases further,
+the downward jet is trimmed (trigger ``"disk"``) whenever its tip lies less than the disk
+clearance ``max(disk_clearance, disk_clearance_bases r_jd)`` above the disk: with the trim radius
+and cap of the radius rule (whatever ``trim_cap``), at the first node from the tip where the jet is
+at least ``r_trim`` wide and which lies at least the clearance plus ``r_trim`` above the disk, so
+that the new tip lies at least the clearance above it; the base clearance and the other refusals
+of a trim apply unchanged, and a refused disk trim is deferred. The removed tips are carried on in
+free flight as above, all of them (none is left out for lying behind another); each whose height
+reaches the disk is recorded (``removed-tip-at-disk``) and no longer carried, instead of stopping
+the run. The impact of the downward jet's liquid on
+the disk is therefore not represented. The upward jet is not affected. The run still stops at the
+disk (``downward-jet-at-disk``) if the attached downward tip comes within the stop distance of
+the disk, which happens only when it is not trimmed clear of it: when its disk trim is refused,
+when the jet has no base node and is no candidate for trimming, or when a neck or length trigger
+of the jet comes first and its trim is deferred. ``"trim"`` needs ``tip_trim``.
+
+Pits at the jet tips (``tip_pit``), a declared regularisation of the jet tips. Each chain after the
+cut is joined to its own mirror image through its tip on the axis
+(:func:`~gravity_collapse.selfcontact.axis_fold`) and the fold criterion is applied to pairs of a
+mirrored node and a node of the chain: a node closer to the axis than a quarter of its arclength
+from the tip, within ``fold_stop`` element lengths of its image. A tip meeting the axis at right
+angles never meets it, whatever its shape (a rounded tip, a cap of a trim or of the cut); a pit
+whose wall closes onto the axis does. Such a pit is closed as a closing gas fold is merged: the
+chain from the tip to the contact node (the farthest node of the closing pairs short of the rim
+of the pit, the first local maximum of the height along the chain from the tip; when that node
+lies on or across the axis, the first node beyond it off the axis, which can be the rim itself)
+is deleted, a cap tangent there to the pit's wall, as wide as the contact node's radius and at
+most as high, joins that node to the axis at right angles
+(:func:`~gravity_collapse.liquidevents.plan_pit_closure`), the region the cap encloses with the
+old surface (the pit polygon) becomes liquid, every mesh node inside it or on its edge along the
+axis or its cap (the new tip included, within ``SLIVER`` node spacings;
+:func:`~gravity_collapse.liquidevents.pit_liquid_nodes`) is set to rest, and the history restarts
+impulsively. The pit polygon is bounded by the polyline through the surface nodes, whereas the
+liquid is bounded by the curved edges of the quadratic elements: for a pit narrower than an
+element much of the polygon can already be liquid, and no mesh node may lie inside it (the new
+tip, on its boundary, is still set to rest), so that such a closure re-meshes the tip element
+rather than converting gas. A closure is refused (a ``tip-pit-refused`` event, and the run
+continues) when the tip does not lie below the contact (above it for the downward jet) or when a
+sample of the pit polygon lies in the liquid farther than ``SLIVER`` node spacings from the old
+surface. Each closure records the score, the contact, the pit polygon's revolved volume
+(``pit_volume``) and its sampled gas and liquid volumes, the nodes set to rest, the jet-base
+radii and heights and the global budgets on both sides, and the transfer error of the rebuild:
+the change of the global volume beyond the pit polygon's volume, and of the kinetic energy and
+axial momentum. Two closures made in one rebuild (see the axis guard below) share the budgets and
+the transfer error, beyond both polygons' volumes, and name each other (``closed_with``). The
+summary adds up both volumes (``pit_volume`` and ``pit_gas_volume_sampled``). The dynamics of the
+tips, which these closures and the trims regularise, are outside the comparisons the solver is
+built for.
+
+Axis guard: a free-surface node, or the innermost point of a quadratic free-surface edge, more
+than ``axis_tolerance`` local element lengths across the axis (``r < -axis_tolerance h``, ``h``
+two node spacings, or the element's length; :func:`axis_crossings`) stops the run
+(``axis-crossing``) from the state in which it is found: the axisymmetric weight ``2 pi r`` of
+liquid across the axis is negative, so the run never continues on it, and no mesh is built from
+it. Only the pit closures that replace the parts of the surface across the axis are made first,
+all in one rebuild, and only when every crossing lies on such a part (in a pit about to be
+closed, between its tip and its contact node) and none of those closures is refused or beyond
+``max_pits``; otherwise no pit is closed and nothing is rebuilt (the stop record names the refused
+closures). No merge, opening or trim is made while the surface crosses the axis.
 
 Time: every time the driver compares, stores or writes is the absolute time ``T + t_int``
 (:mod:`~gravity_collapse.timebase`); pyoomph steps in its own time ``t_int``, and step lengths are
@@ -220,16 +287,81 @@ import numpy as np
 from .gas import GAS_COLUMNS
 from .geometry import (Chain, cavity_wall_flux, find_jet_neck, find_neck, gauss_disc_points,
                        jet_base, plan_cut, tip_curvature_radius)
-from .liquidevents import (LobeCrossing, jet_thin_segment, local_spacing, plan_opening,
-                           plan_trim, polyline_distance, region_distance, region_samples,
-                           trim_cut_index)
-from .selfcontact import fold_gap, interior_points, plan_merge
+from .liquidevents import (LobeCrossing, disk_cut_index, jet_thin_segment, local_spacing,
+                           plan_opening, plan_pit_closure, plan_trim, polyline_distance,
+                           region_distance, region_samples, trim_cut_index)
+from .selfcontact import axis_fold, fold_gap, interior_points, plan_merge
 from .timebase import elapsed, needs_rebase, position_resolution, smallest_resolved_step
 
 MIN_DT_FAILURE = "less than the minimum dt"
 # the jet-neck stop: a neck narrower than this fraction of its head radius (or than four h_floor,
 # or the post-pinch floor) stops a run without trimming (CollapseDriver._neck_stop_limit)
 NECK_STOP_HEAD_FRACTION = 0.1
+# the stop at the disk: the downward tip (or a removed one, in free flight) less than this above
+# the disk ends the run (with disk_contact "trim", the attached tip only, when its trim is refused)
+DISK_STOP_GAP = 0.02
+
+
+def axis_crossings(chains, tolerance: float, post: bool) -> tuple[float, list[dict]]:
+    """The free surface across the axis, at its nodes and along its quadratic edges:
+    ``(margin, crossings)``.
+
+    The nodes of a chain include the midside nodes of the quadratic elements, so that each element
+    is a vertex, a midside node and a vertex, from the first node of the chain on; its edge is the
+    parabola through them in the element coordinate. Such an edge can bulge across the axis between
+    nodes that lie off it, as the edge from a tip on the axis does when its far vertex lies more
+    than four times as far from the axis as its midside node. ``margin`` is the smallest ``r/h``
+    over the nodes of ``chains``, with ``h`` the local element length (two node spacings), leaving
+    out the tip node of each chain on the axis after the cut (``post``), which lies on it by
+    construction, and over the minima of ``r`` inside the edges, with ``h`` the element's length
+    (the two spacings of its nodes). ``crossings`` lists every node and every edge minimum with
+    ``r < -tolerance h``, worst first, as ``{"chain", "node", "edge", "r", "z", "h",
+    "r_over_h"}``; for an edge minimum ``edge`` is True and ``node`` is the element's midside
+    node."""
+    margin, out = math.inf, []
+    for k, c in enumerate(chains):
+        n = len(c)
+        if n < 2:
+            continue
+        ds = np.hypot(np.diff(c.r), np.diff(c.z))
+        h = np.empty(n)
+        h[0], h[-1] = 2 * ds[0], 2 * ds[-1]
+        h[1:-1] = ds[:-1] + ds[1:]
+        idx = np.arange(n)
+        if post:
+            idx = idx[:-1] if k == 0 else idx[1:]  # the lower chain ends, the upper starts, on it
+        if len(idx):
+            rel = c.r[idx] / np.maximum(h[idx], 1e-300)
+            margin = min(margin, float(np.min(rel)))
+            for q in idx[rel < -tolerance]:
+                out.append({"chain": k, "node": int(q), "edge": False, "r": float(c.r[q]),
+                            "z": float(c.z[q]), "h": float(h[q]),
+                            "r_over_h": float(c.r[q] / max(h[q], 1e-300))})
+        # the edges: r(s) = r1 + b s + a s^2 through (r0, r1, r2) at s = -1, 0, 1; a minimum
+        # inside the element where a > 0 and |s*| < 1, s* = -b/(2a)
+        mid = np.arange(1, n - 1, 2)
+        if not len(mid):
+            continue
+        r0, r1, r2 = c.r[mid - 1], c.r[mid], c.r[mid + 1]
+        a, b = 0.5 * (r0 - 2 * r1 + r2), 0.5 * (r2 - r0)
+        inside = a > 0
+        s_min = np.zeros(len(mid))
+        s_min[inside] = -b[inside] / (2 * a[inside])
+        inside &= np.abs(s_min) < 1
+        if not inside.any():
+            continue
+        q, s_q = mid[inside], s_min[inside]
+        r_min = r1[inside] + b[inside] * s_q + a[inside] * s_q**2
+        z0, z1, z2 = c.z[q - 1], c.z[q], c.z[q + 1]
+        z_min = z1 + 0.5 * (z2 - z0) * s_q + 0.5 * (z0 - 2 * z1 + z2) * s_q**2
+        length = np.maximum(ds[q - 1] + ds[q], 1e-300)
+        rel = r_min / length
+        margin = min(margin, float(np.min(rel)))
+        for e in np.flatnonzero(rel < -tolerance):
+            out.append({"chain": k, "node": int(q[e]), "edge": True, "r": float(r_min[e]),
+                        "z": float(z_min[e]), "h": float(length[e]), "r_over_h": float(rel[e])})
+    out.sort(key=lambda d: d["r_over_h"])
+    return margin, out
 
 
 def edge_power(chain: Chain, surface_tension: float) -> float:
@@ -339,6 +471,23 @@ class DriverSettings:
     sheet_open: bool = True
     open_thickness: float = 4.0
     max_openings: int = 200
+    # a pit at a jet tip whose wall closes onto the axis (CollapseDriver._handle_pits): found by the
+    # fold criterion across the axis (selfcontact.axis_fold, scored against fold_stop) and closed
+    # at its contact node, the pit polygon becoming liquid (its mesh nodes at rest); off: the pit is
+    # left (and the run stops on axis-crossing once its wall crosses the axis)
+    tip_pit: bool = True
+    max_pits: int = 2000
+    # a free-surface node, or the innermost point of a quadratic free-surface edge, more than this
+    # fraction of the local element length across the axis (r < -axis_tolerance h) stops the run
+    # (axis-crossing)
+    axis_tolerance: float = 0.01
+    # the downward jet at the disk: "stop" ends the run (downward-jet-at-disk); "trim" trims the
+    # downward jet whenever its tip comes within the disk clearance, max(disk_clearance,
+    # disk_clearance_bases r_jd), of the disk, and records removed tips reaching it (needs
+    # tip_trim)
+    disk_contact: str = "stop"
+    disk_clearance: float = 0.1
+    disk_clearance_bases: float = 2.0
     snapshot_dt: float = 0.05
     snapshot_dt_post: float = 0.002
     snapshot_decades: float = 0.1
@@ -393,10 +542,24 @@ class DriverSettings:
             object.__setattr__(self, "trim_length", 0.0)
         if not self.open_thickness > 0:
             raise ValueError("open_thickness must be positive")
+        if self.disk_contact not in ("stop", "trim"):
+            raise ValueError("disk_contact must be 'stop' or 'trim'")
+        for name in ("disk_clearance", "disk_clearance_bases", "axis_tolerance"):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value >= 0):
+                raise ValueError(f"{name} must be finite and non-negative")
+        if self.disk_contact == "trim" and not self.tip_trim:
+            # the disk trigger is a trim of the downward jet: without trimming "trim" would leave
+            # the run to the stop at the disk it is meant to replace
+            raise ValueError("disk_contact 'trim' trims the downward jet and needs tip_trim")
+        if self.disk_contact == "trim" and not self.disk_clearance > DISK_STOP_GAP:
+            # the trim must act before the attached tip reaches the stop it replaces
+            raise ValueError(f"disk_clearance must exceed the stop distance {DISK_STOP_GAP} with "
+                             "disk_contact 'trim'")
         if self.sheet_open and not self.fold_merge:
             # folds are examined only when merging is on: a sheet is never opened without it
             object.__setattr__(self, "sheet_open", False)
-        for name in ("max_trims", "max_openings", "max_merges"):
+        for name in ("max_trims", "max_openings", "max_merges", "max_pits"):
             value = getattr(self, name)
             if not (isinstance(value, int) and value >= 0):
                 raise ValueError(f"{name} must be a non-negative integer")
@@ -442,11 +605,17 @@ class DriverState:
     trimmed_volume: float = 0.0
     trims_up: int = 0  # trims of the upward jet
     trims_down: int = 0  # trims of the downward jet
-    # the downward tips removed by trims that may still lead the downward jet: [tau, z, u_z] of
-    # each just before its trim, carried on in free flight (CollapseDriver._removed_tip_height)
+    # the downward tips removed by trims, [tau, z, u_z] of each just before its trim, carried on in
+    # free flight (CollapseDriver._removed_tip_height): with disk_contact "stop" those that may
+    # still lead the downward jet, with "trim" every one until it reaches the disk
     removed_downward_tips: list = field(default_factory=list)
     openings: int = 0
     opened_volume: float = 0.0
+    pits: int = 0  # pits closed at a jet tip
+    pit_volume: float = 0.0  # the revolved volume of their pit polygons, now liquid
+    pit_gas_volume: float = 0.0  # the sampled gas volume of their pit polygons
+    disk_trims: int = 0  # trims of the downward jet at the disk (disk_contact "trim")
+    removed_tips_at_disk: int = 0  # removed downward tips whose free flight reached the disk
 
 
 class CollapseDriver:
@@ -460,7 +629,8 @@ class CollapseDriver:
                "chart_fallbacks", "chart_offset", "repaired_elements", "backtracked_updates",
                "tau", "internal_time", "time_offset", "substeps", "rescues", "newton_tol",
                "precision_ratio", "disk_power", "edge_power") + GAS_COLUMNS + (
-               "z_n_fit", "trims", "openings", "trims_up", "trims_down", "z_tipd_ballistic")
+               "z_n_fit", "trims", "openings", "trims_up", "trims_down", "z_tipd_ballistic",
+               "pit_score", "pits", "axis_margin", "disk_trims", "removed_tips_at_disk")
 
     def __init__(self, problem, settings: DriverSettings, out: Path):
         self.pb = problem
@@ -478,6 +648,9 @@ class CollapseDriver:
         # per jet: the state (step, rebuild count) and trigger at which its trim was last deferred;
         # the same state gives the same refusal, so it is not planned again
         self._deferred_at: dict = {}
+        # per jet: the last refused pit closure recorded, and the state it was refused at
+        self._pit_refused: dict = {}
+        self._pit_refused_at: dict = {}
 
     # ------------------------------------------------------------------ measurement
 
@@ -589,12 +762,22 @@ class CollapseDriver:
         m["h_near"] = 2.0 * float(np.median(spacing)) if len(spacing) >= 3 else math.nan
         m["fold_score"], m["fold_gap"], m["fold_r"], m["fold_z"] = math.inf, math.nan, math.nan, math.nan
         m["fold"] = None
+        m["pit_score"], m["tip_folds"] = math.inf, {}
         if st.phase == "post":
             for k, c in enumerate(chains):
                 f = fold_gap(c.r, c.z, r_max=radius)
                 if f.score < m["fold_score"]:
                     m["fold_score"], m["fold_gap"], m["fold_r"], m["fold_z"] = f.score, f.gap, f.r, f.z
                     m["fold"] = (k, f.i, f.j)
+            # each chain against its own mirror image through its tip on the axis: a pit whose
+            # wall closes onto the axis (module docstring, Pits at the jet tips)
+            for jet, c in (("upward", chains[1]), ("downward", chains[0].reversed())):
+                f = axis_fold(c.r, c.z, r_max=radius, stop=s.fold_stop, upward=jet == "upward")
+                m["tip_folds"][jet] = f
+                m["pit_score"] = min(m["pit_score"], f.score)
+        # the guard against a free surface across the axis (module docstring, Axis guard)
+        m["axis_margin"], m["axis_crossing"] = axis_crossings(chains, s.axis_tolerance,
+                                                              post=st.phase == "post")
         m["U"] = max(speeds)
         # the largest |z| of the moving boundary nodes whose positions set the mesh velocity of the
         # disk and the free surface (bulk nodes deeper in the container have coarser coordinates,
@@ -656,13 +839,20 @@ class CollapseDriver:
 
     def _record_removed_tip(self, m: dict) -> dict | None:
         """Keep the downward tip of ``m`` (just before a trim of the downward jet) for the
-        free-flight estimate, unless a tip kept already lies no higher and moves down no slower
-        (it then leads it at every later time); tips the new one so dominates are dropped.
-        Returns the record for the trim event, or None when the tip is not measured."""
+        free-flight estimate. With ``disk_contact = "stop"`` only the lowest of these tips matters
+        (the stop at the disk): a new tip is not kept when a tip kept already lies no higher and
+        moves down no slower (it then leads it at every later time), and tips the new one so
+        dominates are dropped. With ``"trim"`` every removed tip is kept until it reaches the disk,
+        where each is recorded (:meth:`_removed_tips_at_disk`). Returns the record for the trim
+        event, or None when the tip is not measured."""
         tau, z0, u0 = m.get("tau"), m.get("z_tipd"), m.get("uz_tipd")
         if not all(isinstance(v, float) and math.isfinite(v) for v in (tau, z0, u0)):
             return None
         st = self.state
+        if self.s.disk_contact == "trim":
+            st.removed_downward_tips = list(st.removed_downward_tips) + [[tau, z0, u0]]
+            return {"tau": tau, "z_tip": z0, "uz_tip": u0, "kept": True,
+                    "removed_tips_kept": len(st.removed_downward_tips)}
         moved = [self._free_flight(tip, tau) for tip in st.removed_downward_tips]
         led = any(z <= z0 and u <= u0 for z, u in moved)
         if not led:
@@ -716,7 +906,8 @@ class CollapseDriver:
         st = self.state
         vals = {"step": st.step, "dt": dt, "phase": 0 if st.phase == "pre" else 1, "wall_s": wall,
                 "rescues": st.rescues, "trims": st.trims, "openings": st.openings,
-                "trims_up": st.trims_up, "trims_down": st.trims_down,
+                "trims_up": st.trims_up, "trims_down": st.trims_down, "pits": st.pits,
+                "disk_trims": st.disk_trims, "removed_tips_at_disk": st.removed_tips_at_disk,
                 "newton_tol": float(getattr(self.pb, "last_solve_tolerance", math.nan))}
         vals.update(self._solver_health())
         vals.update(step or {"substeps": 0, "precision_ratio": math.nan})
@@ -1327,10 +1518,21 @@ class CollapseDriver:
             return z_b
         return float(cand["chain"].z[cand["base_index"]])
 
+    def _disk_clearance(self, m: dict) -> float:
+        """How close to the disk the downward tip may come with ``disk_contact = "trim"``:
+        ``max(disk_clearance, disk_clearance_bases r_jd)``, the first term alone while the
+        downward jet has no base."""
+        s = self.s
+        r_jd = m.get("r_jd")
+        r_jd = r_jd if isinstance(r_jd, float) and math.isfinite(r_jd) else 0.0
+        return max(s.disk_clearance, s.disk_clearance_bases * r_jd)
+
     def _trim_due(self, m: dict, cand: dict) -> dict | None:
         """Whether a jet is to be trimmed, and why: a neck narrower than its trim radius
         (``"neck"``), or, with ``trim_cap = "radius"``, a stretch next to its base narrower than
-        the trim radius and longer than ``trim_length`` base radii (``"length"``)."""
+        the trim radius and longer than ``trim_length`` base radii (``"length"``), or, with
+        ``disk_contact = "trim"``, a downward tip less than the disk clearance
+        (:meth:`_disk_clearance`) above the disk (``"disk"``)."""
         s = self.s
         r_trim = self._trim_radius(m, cand)
         jn = cand["neck"]
@@ -1342,6 +1544,14 @@ class CollapseDriver:
             seg = jet_thin_segment(cand["chain"].r, cand["chain"].z, cand["base_index"], r_trim)
             if seg is not None and seg.length > s.trim_length * r_b:
                 return {"trigger": "length", "r_trim": r_trim, "segment": seg}
+        z_disk = m.get("z_disk")
+        if (cand["jet"] == "downward" and s.disk_contact == "trim" and isinstance(z_disk, float)
+                and math.isfinite(z_disk)):
+            clearance = self._disk_clearance(m)
+            gap = float(cand["chain"].z[0]) - z_disk
+            if gap < clearance:
+                return {"trigger": "disk", "r_trim": r_trim, "segment": None,
+                        "disk_clearance": clearance, "disk_gap": gap}
         return None
 
     def _handle_trims(self, m: dict, max_per_step: int = 2) -> dict:
@@ -1420,6 +1630,20 @@ class CollapseDriver:
         clearance = self._trim_clearance(cand)
         z_b = self._base_height(cand)
         info: dict = {"clearance": clearance}
+        if due["trigger"] == "disk":
+            # the first node, from the tip, where the jet is r_trim wide and its cap (at most r_trim
+            # high) leaves the new tip at least the disk clearance above the disk
+            info.update(disk_clearance=due["disk_clearance"], disk_gap=due["disk_gap"],
+                        z_disk=m["z_disk"])
+            k = disk_cut_index(chain.r, chain.z, m["z_disk"], due["disk_clearance"] + r_trim,
+                               cand["base_index"], r_trim)
+            if k is None:
+                return None, ("the jet is nowhere as wide as the trim radius at the disk "
+                              "clearance and the trim radius above the disk"), info
+            cut, why = self._plan_cut(cand, k, z_b, clearance, cap_radius=r_trim)
+            if cut is None:
+                return None, why, info
+            return self._apply_trim(m, cand, due, cut, info), None, {}
         if s.trim_cap == "radius":
             start = jn.index if due["trigger"] == "neck" else due["segment"].cut
             k = trim_cut_index(chain.r, start, cand["base_index"], r_trim)
@@ -1496,6 +1720,8 @@ class CollapseDriver:
             removed_tip = None
         else:
             st.trims_down += 1
+            if due["trigger"] == "disk":
+                st.disk_trims += 1
             # the removed tip, carried on in free flight for the stop at the disk
             removed_tip = self._record_removed_tip(m)
         self._deferred.pop(cand["jet"], None)
@@ -1506,7 +1732,7 @@ class CollapseDriver:
                    r_base=cand.get("r_b"), r_cut_node=plan.cap_width, z_cut_node=plan.splice[1],
                    cap_height=plan.cap_height, z_tip_new=plan.z_tip_new,
                    removed_nodes=plan.removed_nodes, trims=st.trims,
-                   jet_trims=st.trims_up if upward else st.trims_down)
+                   jet_trims=st.trims_up if upward else st.trims_down, disk_trims=st.disk_trims)
         if removed_tip is not None:
             rec["removed_tip"] = removed_tip
         if jn is not None:
@@ -1521,25 +1747,320 @@ class CollapseDriver:
                     after={key: after[key] for key in self._BUDGETS})
         return after
 
+    # ------------------------------------------------------------------ pits at the jet tips
+
+    def _handle_pits(self, m: dict) -> dict:
+        """Close each pit at a jet tip whose wall closes onto the axis, at most one per tip.
+
+        While the surface crosses the axis (``m["axis_crossing"]``), the pits that hold the
+        crossings are closed first, together in one rebuild (:meth:`_close_pits_across_axis`), so
+        that no mesh is built from a surface across the axis. When a crossing lies anywhere but
+        between the tip and the contact node of a pit due for closing (:meth:`_pits_across_axis`),
+        or when one of those closures is refused or would exceed ``max_pits``, nothing is rebuilt
+        and the run stops on the crossing from this state. Any other pit due for closing is then
+        closed on its own (:meth:`_close_pit`). A pit whose closure is refused is left, with a
+        ``tip-pit-refused`` event (once until the reason changes or a pit of that jet is closed);
+        it is not planned again at the same state. Returns the measurement after the last
+        closure."""
+        s, st = self.s, self.state
+        if st.phase != "post" or not s.tip_pit:
+            return m
+        done: tuple = ()
+        crossing = m.get("axis_crossing")
+        if crossing:
+            jets = self._pits_across_axis(m, crossing)
+            if jets is None:
+                return m
+            m = self._close_pits_across_axis(m, jets)
+            if m.get("axis_crossing"):
+                return m
+            done = jets
+        for jet in ("upward", "downward"):
+            f = (m.get("tip_folds") or {}).get(jet)
+            if jet in done or f is None or not f.score < s.fold_stop:
+                continue
+            at = (st.step, getattr(self.pb, "remesh_count", None))
+            if self._pit_refused_at.get(jet) == at:
+                continue
+            if st.pits >= s.max_pits:
+                closed, why, info = None, "max_pits", {}
+            else:
+                closed, why, info = self._close_pit(m, jet, f)
+            if closed is not None:
+                m = closed
+                continue
+            self._refuse_pit(m, jet, f, why, info, at)
+        return m
+
+    def _refuse_pit(self, m: dict, jet: str, f, why: str, info: dict, at) -> None:
+        """Record a refused pit closure at the state ``at`` (step, rebuild count): a
+        ``tip-pit-refused`` event, once until the reason changes or a pit of that jet is
+        closed."""
+        self._pit_refused_at[jet] = at
+        if self._pit_refused.get(jet) != why:
+            self._pit_refused[jet] = why
+            self._event("tip-pit-refused", m, jet=jet, why=why, score=f.score, gap=f.gap,
+                        pair=[f.i, f.j], **{"contact": f.contact, **info})
+
+    @staticmethod
+    def _pit_contact(chain, f, upward: bool) -> tuple[int, int]:
+        """The contact node at which the pit found by the fold ``f`` across the axis is closed,
+        and the pit's rim, on ``chain`` ordered from its tip: ``(contact, rim)``.
+
+        The rim is the first local maximum of the height along the chain from the tip (of the
+        depth, for the downward jet); the contact is the farthest node of the closing pairs short
+        of the rim, or, when that node lies on or across the axis, the first node beyond it off
+        the axis (which can be the rim)."""
+        n = len(chain)
+        height = chain.z if upward else -chain.z
+        rim = next((k for k in range(1, n - 1) if height[k] >= height[k + 1]), n - 1)
+        c = min(f.contact, rim - 1)
+        if c < 1:
+            c = max(f.i, f.j)
+        while 0 < c < n - 2 and not chain.r[c] > 0:
+            c += 1  # a contact node on or across the axis: the first node beyond it off the axis
+        return int(c), int(rim)
+
+    def _pits_across_axis(self, m: dict, crossing: list[dict]) -> tuple[str, ...] | None:
+        """The jets whose pits hold every node and edge across the axis in ``crossing``
+        (:func:`axis_crossings`), in the order upward, downward; None when a crossing lies anywhere
+        but between the tip and the contact node (:meth:`_pit_contact`) of a pit that is due for
+        closing (a fold across the axis at its tip scoring below ``fold_stop``), so that no
+        closure replaces it. An edge is located by its midside node."""
+        s = self.s
+        chains = m.get("chains") or []
+        if len(chains) != 2:
+            return None
+        contacts = {}
+        for d in crossing:
+            jet = "downward" if d["chain"] == 0 else "upward"
+            if jet not in contacts:
+                f = (m.get("tip_folds") or {}).get(jet)
+                if f is None or not f.score < s.fold_stop:
+                    return None
+                up = jet == "upward"
+                chain = chains[1] if up else chains[0].reversed()
+                contacts[jet] = self._pit_contact(chain, f, up)[0]
+            n = len(chains[d["chain"]])
+            q = d["node"] if jet == "upward" else n - 1 - d["node"]  # counted from the tip
+            if not q < contacts[jet]:
+                return None
+        return tuple(jet for jet in ("upward", "downward") if jet in contacts)
+
+    def _close_pits_across_axis(self, m: dict, jets: tuple[str, ...]) -> dict:
+        """Close the pits of ``jets`` that hold the surface across the axis, all in one rebuild
+        (:meth:`_apply_pits`), and return the measurement after it. When any of them is refused
+        (:meth:`_plan_pit`; a refusal at this state already recorded counts as such) or the
+        closures would exceed ``max_pits``, none is made: ``m`` is returned without a rebuild,
+        with the reasons in ``m["pit_refused"]``, and the run stops on the crossing."""
+        s, st = self.s, self.state
+        at = (st.step, getattr(self.pb, "remesh_count", None))
+        refused = {jet: self._pit_refused.get(jet) for jet in jets
+                   if self._pit_refused_at.get(jet) == at}
+        if refused:  # refused at this state already: the same plans, not made again
+            return dict(m, pit_refused=refused)
+        plans = []
+        for jet in jets:
+            f = m["tip_folds"][jet]
+            if st.pits + len(jets) > s.max_pits:
+                pit, why, info = None, "max_pits", {}
+            else:
+                pit, why, info = self._plan_pit(m, jet, f)
+            if pit is None:
+                refused[jet] = why
+                self._refuse_pit(m, jet, f, why, info, at)
+            else:
+                plans.append(pit)
+        if refused:
+            return dict(m, pit_refused=refused)
+        return self._apply_pits(m, plans)
+
+    def _close_pit(self, m: dict, jet: str, f) -> tuple[dict | None, str | None, dict]:
+        """Close the pit at the tip of ``jet`` (``"upward"`` or ``"downward"``) found by the fold
+        ``f`` across the axis (:meth:`_plan_pit`, :meth:`_apply_pits`); ``(measurement, None,
+        {})``, or ``(None, reason, details)`` if refused."""
+        pit, why, info = self._plan_pit(m, jet, f)
+        if pit is None:
+            return None, why, info
+        return self._apply_pits(m, [pit]), None, {}
+
+    def _plan_pit(self, m: dict, jet: str, f) -> tuple[dict | None, str | None, dict]:
+        """Plan the closure of the pit at the tip of ``jet`` found by the fold ``f`` across the
+        axis, without changing anything; ``(plan, None, {})``, or ``(None, reason, details)`` if
+        refused.
+
+        The chain from the tip to the contact node (:meth:`_pit_contact`) is to be replaced by the
+        cap of :func:`~gravity_collapse.liquidevents.plan_pit_closure`, which meets the axis at
+        right angles. Refused when there is no pit (the tip does not lie below the contact, above
+        it for the downward jet), when the plan fails, and when a sample of the pit polygon lies in
+        the liquid farther than ``SLIVER`` node spacings from the old surface (the region would not
+        be the pit's gas). The pit polygon's volume and its sampled gas and liquid volumes are
+        part of the plan."""
+        pb = self.pb
+        up = jet == "upward"
+        chain = m["chains"][1] if up else m["chains"][0].reversed()
+        c, rim = self._pit_contact(chain, f, up)
+        info: dict = {"contact": int(c), "rim": int(rim)}
+        try:
+            plan = plan_pit_closure(chain.r, chain.z, c, upward=up,
+                                    spacing=local_spacing(chain.r, chain.z, c))
+        except ValueError as exc:
+            return None, str(exc), info
+        surface = np.column_stack([chain.r[:c + 5], chain.z[:c + 5]])
+        tol = self._sliver(surface)
+        pts, w = region_samples(plan.drop)
+        pit = {"volume": plan.drop_volume, "samples": int(len(pts)), "samples_in_liquid": 0,
+               "samples_in_liquid_interior": 0, "gas_volume_sampled": float(np.sum(w)),
+               "liquid_volume_sampled": 0.0}
+        if len(pts):
+            ur, _, _ = pb.velocity_at([tuple(q) for q in pts])
+            liquid = np.isfinite(np.asarray(ur, dtype=float))
+            interior = np.zeros(len(pts), dtype=bool)
+            if liquid.any():
+                interior[liquid] = polyline_distance(pts[liquid], surface) > tol
+            pit.update(samples_in_liquid=int(liquid.sum()),
+                       samples_in_liquid_interior=int(interior.sum()),
+                       gas_volume_sampled=float(np.sum(w[~liquid])),
+                       liquid_volume_sampled=float(np.sum(w[liquid])))
+        if pit["samples_in_liquid_interior"]:
+            info["pit"] = pit
+            return None, "the region the closure encloses is not the pit's gas", info
+        return {"jet": jet, "fold": f, "chain": chain, "contact": c, "plan": plan, "pit": pit,
+                "tol": tol}, None, {}
+
+    def _apply_pits(self, m: dict, pits: list[dict]) -> dict:
+        """Make the planned pit closures ``pits`` (:meth:`_plan_pit`, at most one per jet) in one
+        rebuild, restart the history impulsively and record a ``tip-pit`` event for each; returns
+        the measurement after the rebuild.
+
+        The pit polygon each cap encloses with the old surface becomes liquid at rest
+        (:meth:`~gravity_collapse.problem.DiskCavityProblem.still_pit_liquid`): every mesh node
+        inside it and on its axis edge and cap, the new tip included, within ``SLIVER`` node
+        spacings (a pit narrower than an element may hold no node inside it). Each event records
+        the score, the contact, the pit polygon's volume and its sampled gas and liquid volumes,
+        the nodes set to rest, the jet-base radii and heights and the global budgets on both sides
+        of the rebuild, and its transfer error: the change of the global volume beyond the pit
+        polygons' volumes, and of the kinetic energy and axial momentum. Closures made in the same
+        rebuild share the budgets and the transfer error, and name each other (``closed_with``)."""
+        st, pb = self.state, self.pb
+        before = {key: m[key] for key in self._BUDGETS}
+        chains = [list(zip(map(float, ch.r), map(float, ch.z))) for ch in m["chains"]]
+        for p in pits:
+            if p["jet"] == "upward":
+                chains[1] = p["plan"].chain
+            else:
+                chains[0] = p["plan"].chain[::-1]
+        pb.active_mesh_template().pending_chains = chains
+        self._set_focus(m["h_focus"], m)
+        pb.force_remesh(interpolator=self._located_interpolator())
+        self._after_rebuild(m, "pit")
+        # the pit's gas carried no mass and no momentum: the new liquid starts at rest, as after a
+        # merge; stilled before the impulsive restart, which copies the current values into the
+        # history
+        transferred = {key: pb.observables()[key] for key in ("volume", "kinetic_energy",
+                                                             "momentum_z")}
+        stilled = [pb.still_pit_liquid(p["plan"], p["tol"]) for p in pits]
+        self._restart_impulsive(m)
+        for p in pits:
+            st.pit_volume += p["plan"].drop_volume
+            st.pit_gas_volume += p["pit"]["gas_volume_sampled"]
+            self._pit_refused.pop(p["jet"], None)
+            self._pit_refused_at.pop(p["jet"], None)
+        first = st.pits
+        st.pits += len(pits)
+        after = self.measure()
+        # the closures add the pit polygons' volume of liquid at rest, less the part of them that
+        # was liquid already (which a polygon narrower than an element can hold); beyond the
+        # polygons' volume the global volume changes by minus that part and by the transfer error
+        # of the rebuild, the other budgets by the transfer error alone
+        added = sum(p["plan"].drop_volume for p in pits)
+        transfer = {"volume": after["volume"] - before["volume"] - added,
+                    "kinetic_energy": after["kinetic_energy"] - before["kinetic_energy"],
+                    "momentum_z": after["momentum_z"] - before["momentum_z"]}
+        for k, (p, nodes) in enumerate(zip(pits, stilled)):
+            f, chain, c, plan = p["fold"], p["chain"], p["contact"], p["plan"]
+            extra = {}
+            if len(pits) > 1:
+                extra["closed_with"] = [q["jet"] for q in pits if q is not p]
+            self._event("tip-pit", m, jet=p["jet"], score=f.score, gap=f.gap, pair=[f.i, f.j],
+                        contact=c, r_contact=float(chain.r[c]), z_contact=float(chain.z[c]),
+                        z_tip_before=float(chain.z[0]), depth=abs(float(chain.z[c] - chain.z[0])),
+                        z_tip_new=plan.z_tip_new, cap_height=plan.cap_height,
+                        removed_nodes=plan.removed_nodes,
+                        nodes_across_axis_removed=int(np.sum(chain.r[1:c] < 0)),
+                        pit_volume=plan.drop_volume, pit=p["pit"], stilled_nodes=nodes,
+                        transferred=transferred, transfer_error=transfer, pits=first + k + 1,
+                        base_before=self._bases(m), base_after=self._bases(after),
+                        before=before, after={key: after[key] for key in self._BUDGETS}, **extra)
+        return after
+
+    def _removed_tips_at_disk(self, m: dict) -> dict:
+        """With ``disk_contact = "trim"``: record each removed downward tip whose free-flight
+        height has reached the disk (``removed-tip-at-disk``) and stop carrying it; the impact of
+        its liquid on the disk is not represented. Returns ``m`` with ``z_tipd_ballistic``
+        updated."""
+        s, st = self.s, self.state
+        if st.phase != "post" or s.disk_contact != "trim" or not st.removed_downward_tips:
+            return m
+        tau, z_disk = m.get("tau", math.nan), m.get("z_disk", math.nan)
+        if not (isinstance(tau, float) and math.isfinite(tau) and math.isfinite(z_disk)):
+            return m
+        keep = []
+        for tip in st.removed_downward_tips:
+            z, u = self._free_flight(tip, tau)
+            if z <= z_disk:
+                st.removed_tips_at_disk += 1
+                self._event("removed-tip-at-disk", m, removed_tip=list(tip), z_free_flight=z,
+                            uz_free_flight=u, z_disk=z_disk, gap=z - z_disk,
+                            removed_tips_at_disk=st.removed_tips_at_disk)
+            else:
+                keep.append(tip)
+        if len(keep) == len(st.removed_downward_tips):
+            return m
+        st.removed_downward_tips = keep
+        return dict(m, z_tipd_ballistic=self._removed_tip_height(tau)[0])
+
     def _handle_events(self, m: dict, rounds: int = 4) -> dict:
-        """Merges, sheet openings and trims until none acts (at most ``rounds`` passes). A refused
-        fold or a refused trim ends the passes: the run stops on it (:meth:`_stop`), so no further
-        event changes the state it stops from."""
+        """Pit closures, merges, sheet openings and trims until none acts (at most ``rounds``
+        passes), then, with ``disk_contact = "trim"``, the removed tips reaching the disk. A
+        surface still across the axis after the pits are closed, a refused fold or a refused trim
+        ends the passes: the run stops on it (:meth:`_stop`), so no further event changes the
+        state it stops from, and no mesh is built from a surface across the axis: the pits that
+        hold it are closed in one rebuild that replaces every part of the surface across it, or
+        not at all (:meth:`_handle_pits`)."""
         st = self.state
         for _ in range(rounds):
-            count = (st.merges, st.openings, st.trims)
+            count = (st.merges, st.openings, st.trims, st.pits)
+            m = self._handle_pits(m)
+            if m.get("axis_crossing"):
+                break
             m = self._handle_folds(m)
             if "fold_refused" in m or "trim_refused" in m:
                 break
             m = self._handle_trims(m)
-            if (st.merges, st.openings, st.trims) == count:
+            if (st.merges, st.openings, st.trims, st.pits) == count:
                 break
-        return m
+        return self._removed_tips_at_disk(m)
 
     # ------------------------------------------------------------------ stops
 
     def _stop(self, m: dict) -> dict | None:
         s, st = self.s, self.state
+        crossing = m.get("axis_crossing")
+        if crossing:
+            # a free-surface node or edge across the axis, which no pit closure removed: liquid at
+            # r < 0 carries a negative axisymmetric weight, so the run never continues on it
+            worst = crossing[0]
+            edges = sum(1 for d in crossing if d.get("edge"))
+            rec = {"reason": "axis-crossing", "nodes": len(crossing) - edges, "edges": edges,
+                   "worst": worst,
+                   "axis_tolerance": s.axis_tolerance,
+                   "jet": ("downward" if worst["chain"] == 0 else "upward")
+                   if st.phase == "post" else None}
+            if m.get("pit_refused"):
+                # the closures that would have removed it, refused (_close_pits_across_axis)
+                rec["pit_refused"] = m["pit_refused"]
+            return rec
         if st.phase == "pre":
             r_n = m["r_n"]
             gas = getattr(self.pb, "gas", None)
@@ -1572,17 +2093,22 @@ class CollapseDriver:
             if tau >= s.t_post_end:
                 return {"reason": "post-cut-end", "t_after_cut": tau}
             # the downward jet reaching the disk ends the single-bubble geometry: the lower of its
-            # tip and the free-flight estimate of the tips trims removed from it
+            # tip and the free-flight estimate of the tips trims removed from it. With
+            # disk_contact "trim" the jet is trimmed clear of the disk instead and removed tips
+            # reaching it are recorded (_removed_tips_at_disk): only an attached tip whose trim was
+            # refused stops the run there
             z_jet = m["z_tipd"]
             z_removed = m.get("z_tipd_ballistic", math.nan)
             z_removed = z_removed if isinstance(z_removed, float) else math.nan
+            if s.disk_contact == "trim":
+                z_removed = math.nan
             if math.isfinite(z_removed) and not (math.isfinite(z_jet) and z_jet <= z_removed):
                 z_lead, leading = z_removed, "removed-tip"
             else:
                 z_lead, leading = z_jet, "jet"
-            if math.isfinite(z_lead) and z_lead - m["z_disk"] < 0.02:
+            if math.isfinite(z_lead) and z_lead - m["z_disk"] < DISK_STOP_GAP:
                 rec = {"reason": "downward-jet-at-disk", "gap": z_lead - m["z_disk"],
-                       "leading": leading}
+                       "leading": leading, "disk_contact": s.disk_contact}
                 if leading == "removed-tip":
                     rec["removed_tip"] = self._removed_tip_height(m.get("tau", self._tau()))[1]
                     rec["gap_jet"] = z_jet - m["z_disk"] if math.isfinite(z_jet) else None
@@ -1773,8 +2299,10 @@ class CollapseDriver:
             if s.max_wall_s is not None and time.time() - wall_start > s.max_wall_s:
                 stop = {"reason": "wall-time"}
                 break
+            # a measured axis crossing is stopped on before any rebuild, a due cut included: the
+            # cut would mesh the rest of the surface, crossing and all
             if (st.phase == "pre" and s.r_cut is not None and math.isfinite(m["r_n"])
-                    and m["r_n"] < s.cut_landing * s.r_cut):
+                    and m["r_n"] < s.cut_landing * s.r_cut and not m.get("axis_crossing")):
                 m = self._cut(m)
                 if st.phase == "pre" and m["r_n"] < 0.2 * s.r_cut:
                     stop = {"reason": "cut-impossible", "r_n": m["r_n"]}
@@ -1885,6 +2413,9 @@ class CollapseDriver:
                 "fold_merges": st.merges, "merged_gas_volume": st.merged_gas,
                 "tip_trims": st.trims, "trimmed_volume": st.trimmed_volume,
                 "tip_trims_up": st.trims_up, "tip_trims_down": st.trims_down,
+                "disk_trims": st.disk_trims, "removed_tips_at_disk": st.removed_tips_at_disk,
+                "tip_pits": st.pits, "pit_volume": st.pit_volume,
+                "pit_gas_volume_sampled": st.pit_gas_volume,
                 "sheet_openings": st.openings, "opened_volume": st.opened_volume,
                 "time_rebases": st.rebases, "time_offset": pb.time_offset,
                 "rescues": st.rescues, "wall_s": time.time() - wall_start}

@@ -46,8 +46,10 @@ pinch-off instead), the velocity taper in the former gas thread (`--no-cut-taper
 closing gas folds after the cut (`--no-fold-merge`; folds are then not examined at all, so it also
 turns the opening of liquid sheets off) and the velocity of the free surface across a merged pocket
 (`--merge-keep-surface-velocity`; by default the whole pocket starts at rest), jet trimming
-(`--no-tip-trim`, `--trim-cap`, `--trim-length`, `--trim-clearance`) and the opening of a closing
-liquid sheet (`--no-sheet-open`), output cadence and stop times. With `--trim-cap radius` (the
+(`--no-tip-trim`, `--trim-cap`, `--trim-length`, `--trim-clearance`), the opening of a closing
+liquid sheet (`--no-sheet-open`), the closure of a pit at a jet tip (`--no-tip-pit`), the
+downward jet at the disk (`--disk-contact`, `--disk-clearance`, `--disk-clearance-bases`),
+output cadence and stop times. With `--trim-cap radius` (the
 default) a jet that has a neck narrower than its trim radius, or a stretch next to its base
 narrower than the trim radius and longer than `--trim-length` base radii, is cut at the first node
 towards the base where it is at least the trim radius wide, under a cap of that height; with
@@ -55,7 +57,30 @@ towards the base where it is at least the trim radius wide, under a cap of that 
 rule. After a jet's first trim its tip columns in `collapse.txt` follow the trimmed tip; the
 columns `trims_up` and `trims_down` count each jet's trims, and `z_tipd_ballistic` is the lowest
 free-flight height of the tips removed from the downward jet, which the stop at the disk takes
-into account. `parameters.json` records the settings in effect. The runner
+into account: with `--disk-contact stop` (the default) the run ends when the downward tip or that
+estimate comes within 0.02 of the disk. With `--disk-contact trim`, a declared simplification,
+the downward jet is trimmed whenever its tip comes within the disk clearance of the disk, the
+larger of `--disk-clearance` (default 0.1, in disk radii, above 0.02) and `--disk-clearance-bases`
+(default 2) downward jet-base radii: it is cut at the first node at least the clearance plus the
+trim radius above the disk where it is at least the trim radius wide, under the radius cap, and
+each removed tip reaching the disk in free flight is recorded (`removed-tip-at-disk` events,
+column `removed_tips_at_disk`) instead of ending the run; the impact of that liquid on the disk
+is not represented, the upward jet is not affected, and the column `disk_trims` counts these
+trims. A
+pit at a jet tip whose wall closes onto the axis (the fold criterion applied to the chain from
+its tip to the pit's rim and its mirror image through the tip: a node closer to the axis than a
+quarter of its arclength from the tip, within two element lengths of its image; column
+`pit_score`, the gap in element lengths) is closed at the contact node by a cap meeting the axis
+at right angles, the region the cap encloses with the old surface becoming liquid, its mesh nodes
+at rest, those on the axis and on the cap included; for a pit narrower than an element this
+mainly re-meshes the tip element (column `pits`; `--no-tip-pit` leaves it). A free-surface node,
+or the innermost point of a quadratic free-surface edge, more than 0.01 local element lengths
+across the axis (column `axis_margin`, the smallest ratio of radius to local element length)
+stops the run with `axis-crossing`, which the runner treats as a failure, not a declared stop,
+unless every such point lies in a pit that is then closed; pits at both tips are then closed
+together in one rebuild, or neither is. `--disk-contact trim` needs trimming and is
+refused with `--no-tip-trim`. `parameters.json` records the settings in
+effect. The runner
 refuses an invalid case or option, and an output folder that already holds anything, before it
 writes. A restart
 (`--restart-from <state>`) continues a state of the same case into its own new folder.
