@@ -17,7 +17,8 @@ Boundary conditions:
   the liquid are the interface observables ``gas_power`` and ``gas_force_z``. At the disk
   edge both node coordinates are prescribed, so the free surface is pinned to the edge and pyoomph
   pins the kinematic multiplier there. The edge node keeps the disk's velocity in both variants:
-  the contact point belongs to the solid.
+  the contact point belongs to the solid. Where the free surface meets the axis (the jet tips
+  after the cut) it meets it at right angles (:class:`FreeSurfaceMeetsAxis`).
 * ``axis``: axisymmetry; ``wall`` and ``bottom``: free slip, with the contact line sliding along the
   wall.
 
@@ -66,7 +67,10 @@ from pyoomph.equations.generic import (AxisymmetryBC, DirichletBC, InitialCondit
                                        IntegralObservables, RemeshingOptions, RemeshWhen)
 from pyoomph.equations.navier_stokes import (NavierStokesEquations, NavierStokesFreeSurface,
                                              NavierStokesFreeSurfaceBalancedEnd)
-from pyoomph.expressions import dot, double_dot, exp, grad, transpose, var, vector
+from pyoomph.expressions import (dot, double_dot, exp, grad, testfunction, transpose, var,
+                                 var_and_test, vector, weak)
+from pyoomph.expressions.coordsys import CartesianCoordinateSystem
+from pyoomph.generic.codegen import InterfaceEquations
 from pyoomph.meshes.zeta import AssignZetaCoordinatesByEulerianCoordinate
 
 from .chart import ProjectedArclengthChart
@@ -97,6 +101,40 @@ def state_stores_parameter(path, name: str) -> bool:
                 return True
             tail = chunk[-(len(key) - 1):]
     return False
+
+
+class FreeSurfaceMeetsAxis(InterfaceEquations):
+    """The symmetry condition where a free surface meets the axis: its tangent there is radial.
+
+    Applied to the end points of the free surface on the axis (``interface/axis``). The kinematic
+    condition of :class:`~pyoomph.equations.navier_stokes.NavierStokesFreeSurface` tests the normal
+    velocity mismatch at each surface node with that node's shape function times ``r``. At the node
+    on the axis this weight vanishes with ``r`` and, along a straight quadratic edge, integrates to
+    zero over the first element, so the node's own equation hardly ties it to the flow; and no
+    equation makes the surface meet the axis at right angles. The node is then free to lead or lag
+    its neighbours by a fraction of an element, a one-element cone or pit at the tip that the flow
+    of the tip can amplify. Here the kinematic multiplier of that node enforces instead that the
+    outward tangent ``N`` of the surface at the axis has no axial component, ``N_z = 0``, tested
+    without the ``r`` weight, and its reaction acts on the node's axial position. The node's
+    r-weighted kinematic term stays in that equation, so the tangent is radial up to that term:
+    the square of the length of the first element times the normal velocity mismatch over it. The
+    other surface nodes keep their kinematic condition, and the node on the axis follows the
+    quadratic surface through its two neighbours with zero slope.
+
+    The condition adds no unknowns: it uses the multiplier field of the free surface and the mesh
+    position. Before the cut the free surface does not reach the axis and the condition is not
+    assembled anywhere."""
+
+    required_parent_type = NavierStokesFreeSurface
+
+    def define_residuals(self):
+        surface = self.get_parent_equations(NavierStokesFreeSurface)
+        name = surface.kinbc_name if isinstance(surface, NavierStokesFreeSurface) else "_kin_bc"
+        lam, lam_test = var_and_test(name)
+        cartesian = CartesianCoordinateSystem()  # a point on the axis: no 2 pi r weight
+        tangent = var("normal")  # on an end point of the surface: its outward tangent
+        self.add_residual(weak(tangent[1], lam_test, coordsys=cartesian))
+        self.add_residual(weak(lam, testfunction("mesh")[1], coordsys=cartesian))
 
 
 @dataclass(frozen=True)
@@ -247,6 +285,8 @@ class DiskCavityProblem(Problem):
         else:
             surf = NavierStokesFreeSurface(surface_tension=ph.surface_tension)
             surf += IntegralObservables(area=1)
+        # after the cut the free surface ends on the axis at the jet tips, at right angles
+        surf += FreeSurfaceMeetsAxis() @ "axis"
         eqs += surf @ "interface"
         if ph.edge_velocity == "free":
             # liquid leaves the free-slip disk round its edge; no unbalanced surface-tension force

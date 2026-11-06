@@ -64,7 +64,14 @@ fraction of the cut radius: this is the declared regularisation scale of the pos
 below which features are not resolved further. When the neck becomes narrower than a prescribed
 cut radius, the neck is replaced by two caps on the axis, the fields are transferred to the new
 mesh and the time history restarts impulsively; in the former gas thread the transferred radial
-velocity is tapered to zero on the axis. After the cut, a fold of the free surface that closes
+velocity is tapered to zero on the axis. Each cap is sampled at about the element size of the cut
+and ends in a flat top on the axis, so that the new free surface meets the axis at right angles; a
+surface meeting the axis as a cone would put a kink on the axis into the pressure of the impulsive
+start and drive the liquid on the axis ahead of its neighbours. Wherever the free surface ends on
+the axis it keeps meeting it at right angles: the kinematic condition of its node on the axis is
+tested with a weight that vanishes with the radius and integrates to zero over the first element,
+so that node's kinematic multiplier enforces a radial tangent instead, and the node follows the
+surface through its neighbours. After the cut, a fold of the free surface that closes
 across a gas gap (the converging cavity wall meeting the flank of a jet) is joined: the trapped
 ring of gas is removed and the liquid replacing it starts at rest (optionally, its new free
 surface keeps the velocity transferred to it). A fold that closes across liquid, a thin sheet, is

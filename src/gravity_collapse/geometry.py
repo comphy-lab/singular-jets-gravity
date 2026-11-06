@@ -391,10 +391,29 @@ def axis_taper(r: np.ndarray, z: np.ndarray, neck_r, neck_z) -> np.ndarray:
 
 
 def _cap(r0: float, z0: float, height: float, n: int, upward: bool) -> list[tuple[float, float]]:
-    """Quarter ellipse from the splice ``(r0, z0)`` to the axis, vertical at the splice."""
+    """Cap from the splice ``(r0, z0)`` to the axis, vertical at the splice and meeting the axis at
+    right angles: ``n`` points of a quarter ellipse of width ``r0 (1 - 1/n)`` and height
+    ``height``, horizontal at its top, followed by a flat top ``r0/n`` wide on the axis (the last
+    point). The free surface is a spline through these points, whose tangent at the axis follows
+    the last chord: without the flat top that chord, from the axis to the next point of the
+    ellipse, would be inclined and the new surface would meet the axis as a cone."""
+    flat = r0 / max(int(n), 1)
     th = np.linspace(0.0, 0.5 * math.pi, n + 1)[1:]
     sgn = 1.0 if upward else -1.0
-    return [(float(r0 * math.cos(t)), float(z0 + sgn * height * math.sin(t))) for t in th]
+    cap = [(float(flat + (r0 - flat) * math.cos(t)), float(z0 + sgn * height * math.sin(t)))
+           for t in th]
+    cap.append((0.0, float(z0 + sgn * height)))
+    return cap
+
+
+def cap_point_count(width: float, height: float, spacing: float | None,
+                    minimum: int = 8, maximum: int = 64) -> int:
+    """Points of a cap ``width`` wide and ``height`` high with about ``spacing`` between them (the
+    rule of the trim caps, :func:`~gravity_collapse.liquidevents.plan_trim`), at least ``minimum``
+    and at most ``maximum``; ``minimum`` without a spacing."""
+    if spacing is None or not spacing > 0:
+        return int(minimum)
+    return int(np.clip(math.ceil(1.6 * max(width, height) / spacing), minimum, maximum))
 
 
 def _revolved_volume_between(r: np.ndarray, z: np.ndarray) -> float:
@@ -403,14 +422,17 @@ def _revolved_volume_between(r: np.ndarray, z: np.ndarray) -> float:
 
 
 def plan_cut(r: np.ndarray, z: np.ndarray, neck_index: int, r_cut: float,
-             cap_points: int = 8) -> CutPlan:
+             cap_points: int = 8, spacing: float | None = None) -> CutPlan:
     """Split the pre-pinch chain at its neck where it is narrower than ``r_cut``.
 
     ``r``, ``z`` run from the disk edge to the wall. The splice nodes are the nearest nodes on each
     side of the neck with ``r >= r_cut``; the nodes between them are removed and replaced by caps
     whose height is the splice radius, reduced when the two caps would otherwise come closer than
-    half a splice radius. The removed neck is returned with the plan, for the velocity taper in the
-    former gas thread.
+    half a splice radius. Each cap (:func:`_cap`) is vertical at its splice and meets the axis at
+    right angles; it has ``cap_points`` points, or with ``spacing`` about that many between them
+    (:func:`cap_point_count`, at least ``cap_points``). The removed gas is the revolved volume of
+    the removed neck less that of the caps' polylines. The removed neck is returned with the plan,
+    for the velocity taper in the former gas thread.
     """
     r = np.asarray(r, dtype=float)
     z = np.asarray(z, dtype=float)
@@ -437,15 +459,19 @@ def plan_cut(r: np.ndarray, z: np.ndarray, neck_index: int, r_cut: float,
     if spare < min_gap:
         scale = max(gap - min_gap, 0.2 * gap) / (h_lo + h_hi)
         h_lo, h_hi = h_lo * scale, h_hi * scale
-    lower_cap = _cap(r_lo, z_lo, h_lo, cap_points, upward=True)
-    upper_cap = _cap(r_hi, z_hi, h_hi, cap_points, upward=False)
+    lower_cap = _cap(r_lo, z_lo, h_lo, cap_point_count(r_lo, h_lo, spacing, cap_points),
+                     upward=True)
+    upper_cap = _cap(r_hi, z_hi, h_hi, cap_point_count(r_hi, h_hi, spacing, cap_points),
+                     upward=False)
     lower = [(float(a), float(b)) for a, b in zip(r[:lo + 1], z[:lo + 1])] + lower_cap
     upper = upper_cap[::-1] + [(float(a), float(b)) for a, b in zip(r[hi:], z[hi:])]
     lower[-1] = (0.0, lower[-1][1])
     upper[0] = (0.0, upper[0][1])
-    # gas between the removed neck and the caps: the neck's revolved volume minus the caps'
+    # gas between the removed neck and the caps: the neck's revolved volume minus the caps', each
+    # the solid of revolution between its polyline (from the splice) and the splice height
     neck_vol = _revolved_volume_between(r[lo:hi + 1], z[lo:hi + 1])
-    caps = (2.0 / 3.0) * math.pi * (r_lo**2 * h_lo + r_hi**2 * h_hi)
+    caps = sum(abs(_revolved_volume_between(*np.asarray([(r0, z0)] + cap, dtype=float).T))
+               for r0, z0, cap in ((r_lo, z_lo, lower_cap), (r_hi, z_hi, upper_cap)))
     gas = neck_vol - caps
     return CutPlan(lower=lower, upper=upper, z_lower_tip=float(lower[-1][1]),
                    z_upper_tip=float(upper[0][1]), r_splice_lower=float(r_lo),

@@ -74,9 +74,17 @@ by more than ``refine_ratio`` (refining by at most ``max_refine_factor`` per reb
 
 The cut: when the neck radius falls below ``cut_landing r_cut``, the neck nodes narrower than
 ``r_cut`` are replaced by two caps on the axis (:func:`~gravity_collapse.geometry.plan_cut`) in an
-immediate rebuild. pyoomph transfers the fields; nodes in the former gas thread take the nearest
-old wall velocity, and their radial velocity is then tapered linearly to zero on the axis
-(``cut_taper``), the regular form of the stagnation-point flow that replaces the closing neck.
+immediate rebuild, at the element size ``max(h_floor, min(h_focus, r_cut/elements_per_scale))``.
+The caps' points are about that size apart and each cap ends in a flat top on the axis, so that
+the new free surface, a spline through these points whose tangent at an end follows the last
+chord, meets the axis at right angles. A cap meeting the axis as a cone puts a kink on the axis
+into the pressure of the impulsive start below it, and with it a radial inflow onto the axis that
+drives the liquid on the axis ahead of its neighbours. After the cut the free surface keeps meeting
+the axis at right angles (:class:`~gravity_collapse.problem.FreeSurfaceMeetsAxis`); the transfer
+leaves out the new corners of the surface with the axis, which hold no unknowns of their own
+(:func:`corners_missing_from`). pyoomph transfers the fields; nodes in the former gas thread take
+the nearest old wall velocity, and their radial velocity is then tapered linearly to zero on the
+axis (``cut_taper``), the regular form of the stagnation-point flow that replaces the closing neck.
 The history is then made impulsive and the next step is a BDF1 step of at most ``dt_cut`` and
 at most ``event_courant h_focus/U``, so the incompressibility constraint and the pressure absorb
 the transfer. Global budgets (volume, kinetic, potential and surface energy, axial momentum) are
@@ -300,6 +308,30 @@ NECK_STOP_HEAD_FRACTION = 0.1
 # the stop at the disk: the downward tip (or a removed one, in free flight) less than this above
 # the disk ends the run (with disk_contact "trim", the attached tip only, when its trim is refused)
 DISK_STOP_GAP = 0.02
+
+
+def corners_missing_from(old, new) -> list[tuple]:
+    """The corners of the new mesh's interfaces that the old mesh does not have:
+    ``[(interface mesh, corner name), ...]``.
+
+    A corner is a co-dimension-2 mesh (``interface/axis``) on which equations are defined. pyoomph's
+    interpolator transfers each corner of the new mesh from the same corner of the old one, and
+    fails when the old interface has no elements on that boundary: the cut creates the corners of
+    the free surface with the axis, which the surface before it never reaches. Corners on which
+    only equations are defined (:class:`~gravity_collapse.problem.FreeSurfaceMeetsAxis`) hold no
+    unknowns of their own, so there is nothing to transfer to them."""
+    out = []
+    for name, imsh in new._interfacemeshes.items():
+        old_imsh = old.get_mesh(name, return_None_if_not_found=True)
+        for corner in list(imsh._interfacemeshes.keys()):
+            try:
+                empty = (old_imsh is None
+                         or old_imsh.nboundary_element(old_imsh.get_boundary_index(corner)) == 0)
+            except Exception:  # the old interface does not have that boundary at all
+                empty = True
+            if empty:
+                out.append((imsh, corner))
+    return out
 
 
 def axis_crossings(chains, tolerance: float, post: bool) -> tuple[float, list[dict]]:
@@ -1077,8 +1109,10 @@ class CollapseDriver:
         self._snapshot(m, "precut")
         c = m["chains"][0]
         q_c = cavity_wall_flux(c)
+        # the element size of the rebuild, and about the spacing of the caps' points
+        h_cut = max(s.h_floor, min(m["h_focus"], s.r_cut / s.elements_per_scale))
         try:
-            plan = plan_cut(c.r, c.z, m["neck_index"], s.r_cut)
+            plan = plan_cut(c.r, c.z, m["neck_index"], s.r_cut, spacing=h_cut)
         except ValueError as exc:
             self._event("cut-deferred", m, error=str(exc))
             return m
@@ -1089,7 +1123,7 @@ class CollapseDriver:
             self._event("gas-off", m, why="cut", mach_neck=m.get("mach_neck", math.nan))
         tmpl = pb.active_mesh_template()
         tmpl.pending_cut = plan
-        self._set_focus(max(s.h_floor, min(m["h_focus"], s.r_cut / s.elements_per_scale)), m)
+        self._set_focus(h_cut, m)
         # Across the cut the interface chart restarts on each new chain, so locate interface and
         # axis nodes in the old bulk by position; nodes in the former gas get pyoomph's blend.
         pb.force_remesh(interpolator=self._located_interpolator())
@@ -1162,13 +1196,24 @@ class CollapseDriver:
 
     def _located_interpolator(self):
         """pyoomph's interpolator, locating free-surface and axis nodes in the old bulk mesh by
-        position: needed whenever the free surface changes topology, so its chart does too."""
+        position: needed whenever the free surface changes topology, so its chart does too. Corners
+        of the new interfaces that the old mesh does not have (the free surface on the axis, created
+        by the cut) are left out of the transfer (:func:`corners_missing_from`)."""
         base = self.pb.mesh_interpolator
 
         class LocatedInterpolator(base):
             def __init__(self, old, new):
                 super().__init__(old, new)
                 self.bulk_locate_boundaries |= {"interface", "axis"}
+
+            def interpolate(self):
+                hidden = [(imsh, corner, imsh._interfacemeshes.pop(corner))
+                          for imsh, corner in corners_missing_from(self.old, self.new)]
+                try:
+                    return super().interpolate()
+                finally:
+                    for imsh, corner, mesh in hidden:
+                        imsh._interfacemeshes[corner] = mesh
 
         return LocatedInterpolator
 
