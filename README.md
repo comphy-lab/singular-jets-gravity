@@ -161,3 +161,7 @@ python -m unittest discover -s testCases -t .
 must be new or empty; a restart (`--restart-from <state>`) writes to its own new folder.
 Numerical options (mesh sizes, elements per collapse scale, cut radius, step limits, stop
 times) are recorded in the run manifest.
+
+## Licence
+
+GPL-3.0, see `LICENSE`.
